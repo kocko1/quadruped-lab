@@ -1,0 +1,2481 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quadruped Lab — 12-DOF ESP32 Robotics Course</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    body {
+      background-color: #090d14;
+      color: #e2e8f0;
+      font-family: 'Inter', system-ui, sans-serif;
+      overflow-x: hidden;
+    }
+    .ui-card {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 1rem;
+    }
+    .ui-btn {
+      background: #131b2b;
+      border: 1px solid #1e293b;
+      color: #e2e8f0;
+      border-radius: 0.65rem;
+      transition: all 0.15s ease;
+    }
+    .ui-btn:hover {
+      border-color: #38bdf8;
+      color: #ffffff;
+    }
+    .ui-btn-primary {
+      background: #0284c7;
+      border: 1px solid #38bdf8;
+      color: #ffffff;
+      border-radius: 0.65rem;
+      transition: all 0.15s ease;
+    }
+    .ui-btn-primary:hover {
+      background: #0369a1;
+    }
+    .ui-btn-active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: #38bdf8;
+      color: #ffffff;
+    }
+    input[type="range"] {
+      accent-color: #38bdf8;
+      cursor: pointer;
+    }
+    .sim-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border-radius: 0.75rem;
+      background: #070b11;
+    }
+    /* Custom scrollbar */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #090d14; }
+    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334155; }
+  </style>
+</head>
+<body class="h-screen overflow-hidden flex flex-col bg-[#070a0f] text-lab-fg antialiased selection:bg-sky-500/30 selection:text-white">
+
+  <!-- Toast notification -->
+  <div id="toastBox" class="fixed bottom-10 right-4 z-[95] hidden max-w-sm rounded-xl bg-lab-surface border border-lab-accent/60 px-4 py-2.5 text-xs font-mono text-white shadow-2xl"></div>
+
+  <!-- Top command bar -->
+  <header id="studioTopBar" class="h-11 shrink-0 bg-[#0c111a] border-b border-lab-border px-3 flex items-center justify-between gap-3 select-none z-[65]">
+    <!-- Left: Logo + Active Workspace Breadcrumb -->
+    <div class="flex items-center gap-2.5 min-w-0">
+      <div class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-400/40 flex items-center justify-center shrink-0">
+        <svg viewBox="0 0 24 24" class="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="5" y="7" width="14" height="6" rx="2"></rect>
+          <path d="M7 13l-2 6M10 13l-1 6M14 13l1 6M17 13l2 6"></path>
+        </svg>
+      </div>
+      <span class="font-bold text-xs sm:text-sm text-white tracking-tight shrink-0">Quadruped Lab</span>
+      <span class="text-slate-600 text-xs">/</span>
+      <span id="studioBreadcrumb" class="font-mono text-[11px] text-lab-accent truncate">Learn / Stage 01</span>
+    </div>
+
+    <!-- Center: Ctrl+K Command Palette Search Bar -->
+    <div class="hidden md:flex flex-1 max-w-md justify-center">
+      <button type="button" id="openSearchDesk" class="w-full px-3 py-1.5 rounded-lg bg-[#070a0f] border border-lab-border hover:border-sky-400/50 text-xs font-mono text-lab-muted flex items-center justify-between gap-2 transition">
+        <span class="truncate">Search lessons, pins, formulas, tools...</span>
+        <kbd class="px-1.5 py-0.5 rounded bg-lab-surface border border-lab-border text-[10px] text-lab-fg shrink-0">Ctrl K</kbd>
+      </button>
+    </div>
+
+    <!-- Right: Hardware Status Pill, Global E-STOP, Pop-Out / Split-View (padded on Win for caption buttons) -->
+    <div id="topBarRightCluster" class="flex items-center gap-1.5 shrink-0 pr-[136px]">
+      <button type="button" id="studioHwStatusBtn" title="Hardware Connection Status" class="px-2.5 py-1 rounded-lg bg-[#121926] border border-lab-border hover:border-sky-400/50 text-[11px] font-mono inline-flex items-center gap-1.5 text-lab-muted transition">
+        <span id="usbDotDesk" class="w-2 h-2 rounded-full bg-slate-500"></span>
+        <span id="studioHwStatusLabel">Disconnected</span>
+      </button>
+      <button type="button" id="studioGlobalEstopBtn" title="Emergency Stop (SPACE in Drive Mode)" class="hidden px-2.5 py-1 rounded-lg bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white font-mono text-[11px] font-bold tracking-wide transition">
+        E-STOP
+      </button>
+      <button type="button" id="studioQuickPopoutBtn" title="Pop-Out Pinout / Toggle Split View" class="px-2.5 py-1 rounded-lg bg-[#121926] border border-lab-border hover:border-sky-400/50 text-[11px] font-mono text-lab-fg transition">
+        Pop-Out ↗
+      </button>
+    </div>
+  </header>
+
+  <!-- Studio body -->
+  <div id="studioBody" class="flex-1 flex min-h-0 overflow-hidden relative transition-[margin] duration-150">
+
+    <!-- Primary activity rail -->
+    <nav id="activityRail" aria-label="Primary Workspaces" class="w-[60px] shrink-0 bg-[#0c111a] border-r border-lab-border flex flex-col items-center py-2 gap-1 z-30 select-none">
+      <button type="button" data-workspace="learn" title="Learn (Course Stages)" class="activity-btn activity-btn-active w-full py-2 flex flex-col items-center gap-1 text-lab-muted hover:text-white">
+        <svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+        <span class="text-[9px] font-medium tracking-tight">Learn</span>
+      </button>
+
+      <button type="button" data-workspace="studio3d" title="3D Studio (Full-Viewport Build &amp; Wire Lab)" class="activity-btn w-full py-2 flex flex-col items-center gap-1 text-lab-muted hover:text-white">
+        <svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+        <span class="text-[9px] font-medium tracking-tight">3D Studio</span>
+      </button>
+
+      <button type="button" data-workspace="hardware" title="Hardware (Pinout, Tools, BOM, STL, Troubleshoot)" class="activity-btn w-full py-2 flex flex-col items-center gap-1 text-lab-muted hover:text-white">
+        <svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"></path></svg>
+        <span class="text-[9px] font-medium tracking-tight">Hardware</span>
+      </button>
+
+      <button type="button" data-workspace="motion" title="Motion (Calib.h, Self-Test, Pose Sequencer)" class="activity-btn w-full py-2 flex flex-col items-center gap-1 text-lab-muted hover:text-white">
+        <svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+        <span class="text-[9px] font-medium tracking-tight">Motion</span>
+      </button>
+
+      <button type="button" data-workspace="firmware" title="Firmware (Code Editor, USB/OTA Flash, Oscilloscope &amp; Drive)" class="activity-btn w-full py-2 flex flex-col items-center gap-1 text-lab-muted hover:text-white">
+        <svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
+        <span class="text-[9px] font-medium tracking-tight">Firmware</span>
+      </button>
+
+      <button type="button" data-workspace="library" title="Library (In-App Videos &amp; Guides)" class="activity-btn w-full py-2 flex flex-col items-center gap-1 text-lab-muted hover:text-white">
+        <svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+        <span class="text-[9px] font-medium tracking-tight">Library</span>
+      </button>
+
+      <div class="mt-auto flex flex-col items-center gap-1.5 pb-1">
+        <button type="button" id="railToggleSidebarBtn" title="Toggle Context Sidebar" class="w-9 h-8 rounded-lg bg-[#121926] border border-lab-border hover:border-sky-400/50 text-[10px] font-mono text-lab-muted hover:text-white flex items-center justify-center">
+          [|]
+        </button>
+      </div>
+    </nav>
+
+    <!-- Collapsible context sidebar -->
+    <aside id="contextSidebar" class="w-[230px] shrink-0 bg-[#0c111a] border-r border-lab-border flex flex-col min-h-0 transition-all duration-150 z-20">
+      <div class="h-9 px-3 border-b border-lab-border flex items-center justify-between shrink-0">
+        <span id="sidebarTitle" class="font-mono text-[10px] font-semibold uppercase tracking-wider text-lab-muted">Course Roadmap</span>
+        <button type="button" id="toggleSidebarBtn" title="Collapse Sidebar" class="px-1.5 py-0.5 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 font-mono text-[10px] text-lab-muted hover:text-white">[|]</button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-2.5 space-y-3 min-h-0">
+        <!-- Learn Sidebar Slot -->
+        <div id="sidebarLearnSlot" class="space-y-3">
+          <div class="p-2.5 rounded-lg bg-[#121926] border border-lab-border space-y-1.5">
+            <div class="flex items-center justify-between text-[11px] font-mono">
+              <span class="text-lab-muted">Overall Progress</span>
+              <span id="overallPctDesk" class="font-semibold text-lab-emerald">0%</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-[#070a0f] overflow-hidden">
+              <div id="overallBarDesk" class="h-full bg-lab-emerald transition-all duration-300" style="width:0%"></div>
+            </div>
+          </div>
+
+          <nav id="stageNav" class="flex flex-col gap-1.5" aria-label="Course Stages"></nav>
+
+          <div class="pt-2 border-t border-lab-border space-y-1">
+            <div class="font-mono text-[9px] uppercase tracking-wider text-lab-muted px-1">Jump to Section</div>
+            <div id="learnJumpLinks" class="grid grid-cols-2 gap-1 text-[11px]">
+              <button type="button" data-jump="overview" class="text-left px-2 py-1 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 text-lab-fg">Overview</button>
+              <button type="button" data-jump="build" class="text-left px-2 py-1 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 text-lab-fg">Build &amp; Test</button>
+              <button type="button" data-jump="sim" class="text-left px-2 py-1 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 text-lab-fg">Simulation</button>
+              <button type="button" data-jump="lessons" class="text-left px-2 py-1 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 text-lab-fg">Lessons</button>
+              <button type="button" data-jump="quiz" class="text-left px-2 py-1 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 text-lab-fg">Quiz</button>
+              <button type="button" data-jump="notebook" class="text-left px-2 py-1 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 text-lab-fg">Notebook</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3D Studio Sidebar Slot -->
+        <div id="sidebar3dSlot" class="hidden space-y-2.5 text-xs"></div>
+
+        <!-- Hardware / Motion / Firmware / Library Sidebar Slot -->
+        <div id="sidebarNavSlot" class="hidden space-y-2 text-xs"></div>
+      </div>
+    </aside>
+
+    <!-- Main workspace viewport -->
+    <div id="studioMain" class="flex-1 min-w-0 flex flex-col overflow-hidden bg-[#070a0f]">
+      <!-- Workspace sub-tabs bar -->
+      <div id="workspaceSubTabBar" class="hidden h-10 shrink-0 px-4 bg-[#0c111a]/80 border-b border-lab-border flex items-center gap-1.5 overflow-x-auto"></div>
+
+      <!-- Learn pane -->
+      <div id="learnScrollPane" class="flex-1 overflow-y-auto min-h-0">
+        <main id="stageMount" class="max-w-5xl mx-auto px-4 sm:px-6 py-5 space-y-5"></main>
+      </div>
+
+      <!-- Full-viewport 3D Studio pane -->
+      <div id="studio3dPane" class="hidden flex-1 min-h-0 relative overflow-hidden bg-[#070a0f]"></div>
+
+      <!-- Toolbox workspace pane -->
+      <div id="toolboxScrollPane" class="hidden flex-1 overflow-y-auto min-h-0 p-4 sm:p-5">
+        <div id="toolboxBody" class="max-w-6xl mx-auto space-y-4"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom utility drawer -->
+  <footer id="studioBottomDrawer" class="shrink-0 bg-[#0c111a] border-t border-lab-border flex flex-col z-30 select-none">
+    <div id="bottomDrawerResizeHandle" class="hidden h-1.5 cursor-ns-resize bg-transparent hover:bg-sky-400/30 transition-colors"></div>
+
+    <!-- Expanded Console Body -->
+    <div id="bottomConsoleBody" class="hidden h-[210px] border-b border-lab-border bg-[#070a0f] flex flex-col">
+      <div class="h-7 px-3 bg-[#0c111a] border-b border-lab-border flex items-center justify-between text-[10px] font-mono text-lab-muted shrink-0">
+        <span>ESP32 SERIAL MONITOR · BUILD &amp; OTA FLASH CONSOLE</span>
+        <div class="flex items-center gap-2">
+          <button type="button" id="bottomConsoleClearBtn" class="px-2 py-0.5 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 text-lab-fg">Clear</button>
+          <button type="button" id="bottomConsoleCollapseBtn" class="px-2 py-0.5 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 text-lab-fg">Hide ▾</button>
+        </div>
+      </div>
+      <div id="bottomConsoleLog" class="flex-1 overflow-y-auto p-2.5 font-mono text-[11px] text-lab-emerald space-y-0.5 select-text">
+        <div class="text-lab-muted">Console ready. Connect ESP32 USB, start Demo Stream, or Flash firmware to view live output here.</div>
+      </div>
+    </div>
+
+    <!-- 28px Status Bar -->
+    <div id="studioStatusBar" class="h-7 px-3 flex items-center justify-between gap-3 text-[11px] font-mono text-lab-muted">
+      <div class="flex items-center gap-3 min-w-0">
+        <span>Progress: <strong id="statusOverallPct" class="text-lab-emerald">0%</strong></span>
+        <span class="text-slate-700">|</span>
+        <button type="button" id="statusFolderBtn" class="hover:text-white truncate transition">
+          Project Folder: <strong id="statusFolderLabel" class="text-lab-fg">Not Linked</strong>
+        </button>
+      </div>
+      <div class="flex items-center gap-3 shrink-0">
+        <span class="hidden sm:inline text-[10px]">100 Hz · Baud 115200</span>
+        <button type="button" id="toggleBottomConsoleBtn" class="px-2 py-0.5 rounded bg-[#121926] border border-lab-border hover:border-sky-400/50 text-[10px] text-lab-accent transition">
+          Serial / OTA Console ▴
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- CTRL+K QUICK SEARCH & FORMULA CHEAT SHEET MODAL -->
+  <div id="searchModal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm p-3 sm:p-6 flex items-start justify-center pt-12">
+    <div class="w-full max-w-2xl rounded-2xl bg-lab-surface border border-lab-border shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
+      <div class="p-3 border-b border-lab-border flex items-center gap-2">
+        <input id="searchInput" type="text" placeholder="Search lessons, pins, formulas, or bugs (e.g. brownout, 0x68, PID, IK)..." class="w-full bg-lab-inset border border-lab-border rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-lab-muted focus:outline-none focus:border-lab-accent" />
+        <button type="button" id="closeSearchBtn" class="ui-btn px-3 py-2 font-mono text-xs shrink-0">ESC</button>
+      </div>
+      <div id="searchResults" class="p-3 overflow-y-auto space-y-2"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* =========================================================================
+         1. STATE & STORAGE
+      ========================================================================= */
+      const STORAGE_KEY = 'quadruped_lab_v6_state';
+      const DEFAULT_BOM = [
+        { id: 'b1', name: 'ESP32 DevKit (30/38-pin)', qty: '1×', stage: 'S1–S4', status: 'Pending' },
+        { id: 'b2', name: 'PCA9685 16-Ch PWM Driver', qty: '1× (+1 spare)', stage: 'S1–S4', status: 'Pending' },
+        { id: 'b3', name: 'MG90S Metal Gear Servos (180°)', qty: '12× (+2 spare)', stage: 'S1–S4', status: 'Pending' },
+        { id: 'b4', name: 'MPU6050 6-DOF IMU (GY-521)', qty: '1×', stage: 'S2 & S4', status: 'Pending' },
+        { id: 'b5', name: 'HENGE 8A UBEC (Set Jumper to 5V!)', qty: '1×', stage: 'S4', status: 'Pending' },
+        { id: 'b6', name: '1000µF 16V Electrolytic Capacitor', qty: '1–2×', stage: 'S1–S4', status: 'Pending' },
+        { id: 'b7', name: '5V 3A Phone Brick + Cut USB Cable', qty: '1×', stage: 'S1–S3 Bench', status: 'Pending' },
+        { id: 'b8', name: '2× 18650 High-Drain Cells + Holder + Switch', qty: '1 set', stage: 'S4 Mobile', status: 'Pending' },
+        { id: 'b9', name: 'M2/M3 Screw Kit, Locknuts & Bearings', qty: '1 kit', stage: 'S2–S4', status: 'Pending' },
+        { id: 'b10', name: '1kg PLA+ / PETG Filament', qty: '1 spool', stage: 'S2–S4', status: 'Pending' }
+      ];
+      const DEFAULT_CALIB = [
+        { ch: 0, joint: 'FL_HIP', min: 150, max: 520, trim: 0, dir: 1 },
+        { ch: 1, joint: 'FL_THIGH', min: 150, max: 520, trim: 0, dir: 1 },
+        { ch: 2, joint: 'FL_KNEE', min: 150, max: 520, trim: 0, dir: 1 },
+        { ch: 3, joint: 'FR_HIP', min: 150, max: 520, trim: 0, dir: -1 },
+        { ch: 4, joint: 'FR_THIGH', min: 150, max: 520, trim: 0, dir: -1 },
+        { ch: 5, joint: 'FR_KNEE', min: 150, max: 520, trim: 0, dir: -1 },
+        { ch: 6, joint: 'RL_HIP', min: 150, max: 520, trim: 0, dir: 1 },
+        { ch: 7, joint: 'RL_THIGH', min: 150, max: 520, trim: 0, dir: 1 },
+        { ch: 8, joint: 'RL_KNEE', min: 150, max: 520, trim: 0, dir: 1 },
+        { ch: 9, joint: 'RR_HIP', min: 150, max: 520, trim: 0, dir: -1 },
+        { ch: 10, joint: 'RR_THIGH', min: 150, max: 520, trim: 0, dir: -1 },
+        { ch: 11, joint: 'RR_KNEE', min: 150, max: 520, trim: 0, dir: -1 }
+      ];
+      const DEFAULT_POSES = [
+        { name: 'Stand', height: 95, pitch: 0, roll: 0, yaw: 0, ms: 600 },
+        { name: 'Bow', height: 85, pitch: 18, roll: 0, yaw: 0, ms: 700 },
+        { name: 'Sit', height: 75, pitch: -22, roll: 0, yaw: 0, ms: 800 },
+        { name: 'Push-Up', height: 62, pitch: 0, roll: 0, yaw: 0, ms: 500 }
+      ];
+
+      function loadState() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            return {
+              stage: parsed.stage || 1,
+              done: parsed.done || {},
+              notes: parsed.notes || {},
+              quiz: parsed.quiz || {},
+              bom: Array.isArray(parsed.bom) && parsed.bom.length ? parsed.bom : JSON.parse(JSON.stringify(DEFAULT_BOM)),
+              calib: Array.isArray(parsed.calib) && parsed.calib.length === 12 ? parsed.calib : JSON.parse(JSON.stringify(DEFAULT_CALIB)),
+              poses: Array.isArray(parsed.poses) && parsed.poses.length ? parsed.poses : JSON.parse(JSON.stringify(DEFAULT_POSES))
+            };
+          }
+        } catch (e) {}
+        return {
+          stage: 1, done: {}, notes: {}, quiz: {},
+          bom: JSON.parse(JSON.stringify(DEFAULT_BOM)),
+          calib: JSON.parse(JSON.stringify(DEFAULT_CALIB)),
+          poses: JSON.parse(JSON.stringify(DEFAULT_POSES))
+        };
+      }
+      let state = loadState();
+      function saveState() {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+      }
+
+      let toastTimer = null;
+      function showToast(msg) {
+        const box = document.getElementById('toastBox');
+        if (!box) return;
+        box.textContent = msg;
+        box.classList.remove('hidden');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => box.classList.add('hidden'), 2800);
+      }
+
+      function copyText(text, label) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          showToast(label || 'Copied to clipboard!');
+        } catch (e) {
+          showToast('Copy failed — please copy manually.');
+        }
+      }
+
+      async function downloadFile(filename, content) {
+        if (window.quadrupedDesktop && typeof window.quadrupedDesktop.saveFile === 'function') {
+          try {
+            const res = await window.quadrupedDesktop.saveFile(filename, content);
+            if (res && res.saved) {
+              showToast('Saved ' + filename);
+            } else {
+              showToast('Export cancelled.');
+            }
+            return res;
+          } catch (err) {
+            showToast('Export failed: ' + (err && err.message ? err.message : 'unknown error'));
+            return { saved: false, error: true };
+          }
+        }
+        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 500);
+        showToast('Downloaded ' + filename);
+      }
+
+      function openVideoPopup(url) {
+        if (window.quadrupedDesktopUI && typeof window.quadrupedDesktopUI.openVideo === 'function') {
+          window.quadrupedDesktopUI.openVideo(url, { mini: true });
+          return;
+        }
+        showToast('Opening video inside app...');
+      }
+
+      /* =========================================================================
+         2. INLINE SVG LESSON DIAGRAMS
+      ========================================================================= */
+      const DIAGRAMS = {
+        powerRail: `<svg viewBox="0 0 420 130" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border">
+          <rect x="14" y="26" width="94" height="78" rx="8" fill="#131b2b" stroke="#38bdf8" stroke-width="1.5"/>
+          <text x="61" y="58" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono" font-size="10" font-weight="700">ESP32</text>
+          <text x="61" y="74" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">USB 5V Logic</text>
+          <rect x="165" y="20" width="110" height="90" rx="8" fill="#0f2136" stroke="#34d399" stroke-width="1.5"/>
+          <text x="220" y="42" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono" font-size="10" font-weight="700">PCA9685</text>
+          <text x="220" y="58" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono" font-size="8">1000µF Cap</text>
+          <text x="220" y="96" text-anchor="middle" fill="#fb7185" font-family="JetBrains Mono" font-size="8">V+ Screw Term</text>
+          <rect x="316" y="26" width="90" height="78" rx="8" fill="#1f1218" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="361" y="56" text-anchor="middle" fill="#fb7185" font-family="JetBrains Mono" font-size="9" font-weight="700">5V 3A / UBEC</text>
+          <text x="361" y="72" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">Servo Power</text>
+          <line x1="108" y1="45" x2="165" y2="45" stroke="#38bdf8" stroke-width="2"/>
+          <text x="136" y="40" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono" font-size="7.5">3.3V+I2C</text>
+          <line x1="108" y1="90" x2="316" y2="90" stroke="#94a3b8" stroke-width="2" stroke-dasharray="4 3"/>
+          <text x="220" y="122" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">COMMON GROUND (MUST LINK ALL BOARDS)</text>
+          <line x1="275" y1="70" x2="316" y2="70" stroke="#fb7185" stroke-width="3"/>
+        </svg>`,
+        pwmWave: `<svg viewBox="0 0 420 115" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border">
+          <text x="14" y="20" fill="#94a3b8" font-family="JetBrains Mono" font-size="9">50 Hz PERIOD = 20,000 µs (4096 TICKS ON PCA9685)</text>
+          <path d="M 16 86 L 34 86 L 34 40 L 62 40 L 62 86 L 170 86 L 170 40 L 212 40 L 212 86 L 310 86 L 310 40 L 368 40 L 368 86 L 404 86" fill="none" stroke="#38bdf8" stroke-width="2.2"/>
+          <text x="48" y="33" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono" font-size="8">0° (~500µs)</text>
+          <text x="191" y="33" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono" font-size="8">90° (~1500µs)</text>
+          <text x="339" y="33" text-anchor="middle" fill="#fb7185" font-family="JetBrains Mono" font-size="8">180° (~2500µs)</text>
+          <text x="210" y="104" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">1 Tick = 20,000 / 4096 = 4.88 µs</text>
+        </svg>`,
+        compFilter: `<svg viewBox="0 0 420 120" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border">
+          <rect x="14" y="18" width="110" height="34" rx="6" fill="#131b2b" stroke="#38bdf8"/>
+          <text x="69" y="39" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono" font-size="9">GYRO (Fast, Drifts)</text>
+          <rect x="14" y="68" width="110" height="34" rx="6" fill="#131b2b" stroke="#fbbf24"/>
+          <text x="69" y="89" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono" font-size="9">ACCEL (Noisy, True)</text>
+          <rect x="165" y="18" width="66" height="34" rx="6" fill="#0f2136" stroke="#38bdf8"/>
+          <text x="198" y="39" text-anchor="middle" fill="#e2e8f0" font-family="JetBrains Mono" font-size="9">× 0.98</text>
+          <rect x="165" y="68" width="66" height="34" rx="6" fill="#0f2136" stroke="#fbbf24"/>
+          <text x="198" y="89" text-anchor="middle" fill="#e2e8f0" font-family="JetBrains Mono" font-size="9">× 0.02</text>
+          <circle cx="272" cy="60" r="16" fill="#14532d" stroke="#34d399" stroke-width="2"/>
+          <text x="272" y="64" text-anchor="middle" fill="#ffffff" font-family="JetBrains Mono" font-size="14" font-weight="700">+</text>
+          <rect x="316" y="42" width="90" height="36" rx="6" fill="#131b2b" stroke="#34d399" stroke-width="1.5"/>
+          <text x="361" y="64" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono" font-size="9" font-weight="700">CLEAN ANGLE</text>
+          <path d="M 124 35 L 165 35 M 124 85 L 165 85 M 231 35 L 258 53 M 231 85 L 258 67 M 288 60 L 316 60" stroke="#94a3b8" stroke-width="1.8"/>
+        </svg>`,
+        ikTriangle: `<svg viewBox="0 0 420 130" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border">
+          <circle cx="150" cy="24" r="6" fill="#38bdf8"/>
+          <line x1="150" y1="24" x2="225" y2="66" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="225" cy="66" r="5" fill="#fbbf24"/>
+          <line x1="225" y1="66" x2="180" y2="112" stroke="#34d399" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="180" cy="112" r="5" fill="#fb7185"/>
+          <line x1="150" y1="24" x2="180" y2="112" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 3"/>
+          <text x="196" y="40" fill="#38bdf8" font-family="JetBrains Mono" font-size="9" font-weight="700">L1 (Thigh)</text>
+          <text x="215" y="96" fill="#34d399" font-family="JetBrains Mono" font-size="9" font-weight="700">L2 (Shin)</text>
+          <text x="148" y="80" fill="#94a3b8" font-family="JetBrains Mono" font-size="9">D = √(x²+z²)</text>
+          <text x="285" y="45" fill="#e2e8f0" font-family="JetBrains Mono" font-size="9">cos(θ2) = (L1²+L2²-D²)</text>
+          <text x="330" y="60" fill="#e2e8f0" font-family="JetBrains Mono" font-size="9">/ (2·L1·L2)</text>
+          <text x="285" y="92" fill="#fb7185" font-family="JetBrains Mono" font-size="9">Foot Target (X, Z)</text>
+        </svg>`,
+        gaitDiagram: `<svg viewBox="0 0 420 120" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border">
+          <rect x="40" y="30" width="90" height="58" rx="8" fill="#131b2b" stroke="#38bdf8"/>
+          <text x="85" y="63" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono" font-size="9" font-weight="700">TROT (50%)</text>
+          <circle cx="40" cy="30" r="6" fill="#34d399"/><circle cx="130" cy="88" r="6" fill="#34d399"/>
+          <circle cx="130" cy="30" r="6" fill="#475569"/><circle cx="40" cy="88" r="6" fill="#475569"/>
+          <line x1="40" y1="30" x2="130" y2="88" stroke="#34d399" stroke-width="2" stroke-dasharray="4 2"/>
+          <text x="85" y="108" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">Diagonal Pairs (FL+RR)</text>
+
+          <rect x="240" y="30" width="90" height="58" rx="8" fill="#131b2b" stroke="#fbbf24"/>
+          <text x="285" y="63" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono" font-size="9" font-weight="700">CREEP (75%)</text>
+          <polygon points="240,30 330,30 330,88" fill="rgba(52,211,153,0.18)" stroke="#34d399" stroke-width="1.8"/>
+          <circle cx="240" cy="30" r="6" fill="#34d399"/><circle cx="330" cy="30" r="6" fill="#34d399"/><circle cx="330" cy="88" r="6" fill="#34d399"/>
+          <circle cx="240" cy="88" r="6" fill="#fb7185"/>
+          <text x="285" y="108" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">3 Feet Down = Support Triangle</text>
+        </svg>`
+      };
+
+      /* =========================================================================
+         3. CURRICULUM DATA (4 STAGES)
+      ========================================================================= */
+      const STAGES = [
+        {
+          num: 1,
+          shortTitle: 'Power & Servos',
+          title: 'Stage 1 · Power, I2C Bus & 12-Bit PWM Servos',
+          mission: 'Wire your ESP32 to the PCA9685 safely with isolated 5V power, Common Ground, and smooth angle control for MG90S servos.',
+          goals: [
+            { id: 's1_g1', text: 'Verify 5.0V on external supply with multimeter before plugging in servos' },
+            { id: 's1_g2', text: 'Detect PCA9685 at I2C address 0x40 on GPIO21/22' },
+            { id: 's1_g3', text: 'Sweep 3 MG90S servos smoothly without ESP32 brownout resets' }
+          ],
+          build: {
+            parts: ['1× ESP32 DevKit + USB data cable', '1× PCA9685 16-Ch PWM Driver', '1–3× MG90S Servos', '5V 3A Phone Brick + Cut USB Cable', '1× 1000µF 16V Capacitor + Jumper Wires'],
+            steps: [
+              'Strip a spare USB cable (Red = +5V, Black = GND). Tape off Green & White wires. Measure 5.0V with a multimeter.',
+              'Connect ESP32 3V3 → PCA9685 VCC, ESP32 GND → PCA9685 GND, GPIO21 → SDA, GPIO22 → SCL.',
+              'Screw the cut USB cable Red/Black into PCA9685 V+/GND terminal block. Verify Common Ground continuity.',
+              'Plug 1 MG90S into CH0 (Orange=PWM top, Red=V+ mid, Brown=GND bottom) and flash the Stage 1 sketch.'
+            ],
+            inoName: 'stage1_servo_sweep.ino',
+            ino: `#include <Wire.h>\n#include <Adafruit_PWMServoDriver.h>\n\nAdafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(0x40);\n#define SERVO_MIN 150 // ~0 deg\n#define SERVO_MAX 520 // ~180 deg\n\nuint16_t angleToTicks(float deg) {\n  deg = constrain(deg, 0.0f, 180.0f);\n  return (uint16_t)(SERVO_MIN + (deg / 180.0f) * (SERVO_MAX - SERVO_MIN));\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  Wire.begin(21, 22);\n  Wire.setClock(400000);\n  pwm.begin();\n  pwm.setPWMFreq(50);\n  Serial.println("PCA9685 Ready on 0x40");\n}\n\nvoid loop() {\n  for (int a = 45; a <= 135; a += 2) {\n    pwm.setPWM(0, 0, angleToTicks(a));\n    delay(15);\n  }\n  for (int a = 135; a >= 45; a -= 2) {\n    pwm.setPWM(0, 0, angleToTicks(a));\n    delay(15);\n  }\n}`
+          },
+          lessons: [
+            {
+              id: 's1_l1', tag: 'POWER', title: 'Dual Power Rails, Stall Current & Brownouts',
+              summary: 'Why servos must never run off ESP32 5V/3.3V pins, and how a 1000µF cap stops resets.',
+              svg: DIAGRAMS.powerRail,
+              body: 'Each MG90S servo draws ~100 mA moving freely, but spikes to 550–750 mA at startup or stall. If 4+ servos spike together on the same 5V rail as the ESP32, voltage sags below 3.3V and triggers an instant brownout reboot. Always power the PCA9685 V+ terminal from a dedicated 5V supply (3A phone charger on bench, HENGE 8A UBEC on battery) and tie both GNDs together.',
+              formula: 'I_peak = N_servos × I_stall   |   V_drop = I_peak × R_wire',
+              code: '// NEVER power servos from ESP32 3V3 or VIN!\n// Tie ESP32 GND <-> PCA9685 GND <-> 5V Supply GND.'
+            },
+            {
+              id: 's1_l2', tag: 'I2C BUS', title: 'Shared I2C Wiring & 400 kHz Fast Mode',
+              summary: 'Control 16 servos + an IMU using only 2 wires (GPIO21 SDA & GPIO22 SCL).',
+              body: 'I2C is a shared open-drain 2-wire bus. Every device has a unique 7-bit address: PCA9685 defaults to 0x40 and MPU6050 defaults to 0x68. Running Wire.setClock(400000) lets the ESP32 update all 12 joints in under 1.5 ms so your 100 Hz control loop never lags.',
+              formula: 'SDA = GPIO21   |   SCL = GPIO22   |   PCA9685 = 0x40   |   MPU6050 = 0x68',
+              code: 'Wire.begin(21, 22);\nWire.setClock(400000); // 400 kHz I2C Fast Mode'
+            },
+            {
+              id: 's1_l3', tag: 'PWM MATH', title: '50 Hz RC Servo Pulses & 12-Bit Ticks',
+              summary: 'Convert desired joint degrees (0°–180°) into exact PCA9685 0–4095 tick counts.',
+              svg: DIAGRAMS.pwmWave,
+              body: 'Standard RC servos expect a pulse every 20 ms (50 Hz). A 0.5 ms pulse commands 0°, 1.5 ms commands 90° (center), and 2.5 ms commands 180°. Because PCA9685 divides each 20 ms frame into 4096 ticks (4.88 µs/tick), ~150 ticks ≈ 0° and ~520 ticks ≈ 180° (always fine-tune per servo!).',
+              formula: 'Ticks = (Pulse_us / 20000) × 4096   |   1 Tick = 4.88 µs',
+              code: 'pwm.setPWMFreq(50);\npwm.setPWM(ch, 0, map(angle, 0, 180, 150, 520));'
+            },
+            {
+              id: 's1_l4', tag: 'MECHANICS', title: 'Joint Torque Sizing & Lever Arm Physics',
+              summary: 'Calculate whether MG90S servos can lift your robot weight during a 2-leg trot.',
+              body: 'During a trot gait, only 2 diagonal legs support the entire robot body at once. Worst-case torque occurs when the thigh link (L1) is horizontal. Add a 1.8× dynamic safety factor for landing shock and gear friction. Keep an MG90S quadruped under ~450 g with short thighs (L1 ≤ 5.5 cm).',
+              formula: 'τ_req (kg·cm) = (Mass_kg / 2) × L1_cm × 1.8',
+              code: '// Example: 0.40 kg dog, 5.0 cm thigh\n// tau = (0.40 / 2) * 5.0 * 1.8 = 1.80 kg.cm (< 2.2 kg.cm MG90S)'
+            }
+          ],
+          resources: [
+            { title: 'ESP32 I2C Communication Guide', type: 'Guide', url: 'https://randomnerdtutorials.com/esp32-i2c-communication-arduino-ide/' },
+            { title: 'DroneBot Workshop — Servos & PCA9685', type: 'Guide', url: 'https://dronebotworkshop.com/servoguide/' },
+            { title: 'Wokwi Browser ESP32 Simulator', type: 'Tool', url: 'https://wokwi.com/' }
+          ],
+          quiz: [
+            { q: '1. Your ESP32 reboots every time 3 servos move together. Why?', opts: ['Servos are powered from the same 5V rail without isolation/cap, causing a brownout below 3.3V.', 'PCA9685 frequency is 50 Hz instead of 60 Hz.', 'I2C clock is too slow.'], ans: 0, exp: 'Startup spikes pull 500–750 mA per servo. Isolate servo V+ and add a 1000µF cap.' },
+            { q: '2. External 5V powers PCA9685 V+/GND and USB powers ESP32, yet servos ignore commands. What is missing?', opts: ['A Common Ground (GND) wire linking ESP32 GND to PCA9685 GND.', 'Connecting ESP32 5V directly to the phone charger +5V.', 'Setting AD0 to 3.3V.'], ans: 0, exp: 'Without a shared 0V reference, PWM/I2C signals float and cannot be read.' },
+            { q: '3. A 0.6 kg dog with 6 cm thighs uses MG90S servos (2.2 kg·cm). What happens in a 2-leg trot?', opts: ['Required torque is ~3.24 kg·cm (> 2.2 kg·cm) — servos stall or strip gears.', 'It runs at 50% load.', 'Only the battery drains faster.'], ans: 0, exp: '(0.6 / 2) × 6 × 1.8 = 3.24 kg·cm, exceeding MG90S stall torque.' }
+          ]
+        },
+        {
+          num: 2,
+          shortTitle: 'IMU & PID',
+          title: 'Stage 2 · MPU6050 Sensor Fusion & PID Stabilization',
+          mission: 'Read clean pitch & roll angles from the MPU6050 using a Complementary Filter and drive a 2-axis self-leveling gimbal with a fixed-timestep PID loop.',
+          goals: [
+            { id: 's2_g1', text: 'Read MPU6050 (0x68) alongside PCA9685 (0x40) on the same I2C wires' },
+            { id: 's2_g2', text: 'Implement a 100 Hz (10 ms) fixed-timestep Complementary Filter' },
+            { id: 's2_g3', text: 'Tune Kp, Ki, Kd so a 2-axis gimbal stays flat when tilted by hand' }
+          ],
+          build: {
+            parts: ['Stage 1 Setup (ESP32 + PCA9685 + 5V Bench Supply)', '1× MPU6050 GY-521 IMU', '2× MG90S Servos + 3D-Printed 2-Axis Gimbal'],
+            steps: [
+              'Wire MPU6050 VCC → 3V3, GND → Common GND, SDA → GPIO21, SCL → GPIO22. Leave AD0 open (0x68).',
+              'Mount MPU6050 flat on the gimbal top plate so its X/Y axes align with servo roll/pitch axes.',
+              'Keep robot completely still for 1 second on boot to measure & subtract gyro zero-bias.',
+              'Flash Stage 2 sketch, start with Ki=0, Kd=0, raise Kp until it tracks, then add Kd to stop oscillation.'
+            ],
+            inoName: 'stage2_gimbal_pid.ino',
+            ino: `#include <Wire.h>\n#include <Adafruit_MPU6050.h>\n#include <Adafruit_PWMServoDriver.h>\n\nAdafruit_MPU6050 mpu;\nAdafruit_PWMServoDriver pwm(0x40);\n\nfloat pitch = 0, integral = 0, prevErr = 0;\nfloat Kp = 1.4, Ki = 0.05, Kd = 0.08;\nunsigned long lastMicros = 0;\n\nvoid setup() {\n  Serial.begin(115200);\n  Wire.begin(21, 22); Wire.setClock(400000);\n  mpu.begin(0x68); pwm.begin(); pwm.setPWMFreq(50);\n  lastMicros = micros();\n}\n\nvoid loop() {\n  if (micros() - lastMicros < 10000) return; // 100 Hz\n  float dt = (micros() - lastMicros) * 1e-6f;\n  lastMicros = micros();\n  sensors_event_t a, g, t;\n  mpu.getEvent(&a, &g, &t);\n  float accPitch = atan2(a.acceleration.x, a.acceleration.z) * 57.2958f;\n  float gyroRate = g.gyro.y * 57.2958f;\n  pitch = 0.98f * (pitch + gyroRate * dt) + 0.02f * accPitch;\n  float err = 0.0f - pitch;\n  integral = constrain(integral + err * dt, -30.0f, 30.0f);\n  float deriv = (err - prevErr) / dt; prevErr = err;\n  float out = constrain(90.0f + Kp*err + Ki*integral + Kd*deriv, 30.0f, 150.0f);\n  pwm.setPWM(0, 0, (uint16_t)(150 + (out / 180.0f) * 370));\n}`
+          },
+          lessons: [
+            {
+              id: 's2_l1', tag: 'SENSOR FUSION', title: 'Why Gyro + Accel Need a Complementary Filter',
+              summary: 'Combine fast gyro rotation with drift-free gravity reference in 1 line of code.',
+              svg: DIAGRAMS.compFilter,
+              body: 'A gyroscope measures angular velocity (°/s) cleanly with almost no vibration noise, but integrating it over time accumulates bias drift. An accelerometer knows true "down" via gravity, but servo vibrations make it super noisy. A Complementary Filter trusts the gyro 98% over short steps and gently pulls toward the accelerometer 2% every loop.',
+              formula: 'θ_k = α · (θ_{k-1} + ω_gyro · dt) + (1 - α) · θ_accel   (α ≈ 0.98)',
+              code: 'pitch = 0.98f * (pitch + gyroY * dt) + 0.02f * accelPitch;'
+            },
+            {
+              id: 's2_l2', tag: 'TIMING', title: 'Fixed-Timestep micros() Loop (Never Use delay!)',
+              summary: 'Keep dt constant at 10 ms (100 Hz) so your filter and PID gains stay mathematically valid.',
+              body: 'Calling delay(10) blocks the CPU and produces inconsistent loop times when I2C reads or Serial prints vary. Checking (micros() - lastMicros >= 10000) runs your math at a rock-solid 100 Hz while leaving the ESP32 free for Wi-Fi or telemetry.',
+              formula: 'f_loop = 100 Hz   →   dt = 0.010 s = 10,000 µs',
+              code: 'if (micros() - lastMicros >= 10000) { lastMicros += 10000; runControlLoop(0.01f); }'
+            },
+            {
+              id: 's2_l3', tag: 'CONTROL', title: 'Discrete PID Control & Anti-Windup',
+              summary: 'Understand P (spring), I (steady-state trim), D (damper), and how to clamp integral windup.',
+              body: 'P pushes back proportionally to tilt error. Too much P causes endless oscillation. D acts like shock-absorber damping by resisting fast rate of change. I removes small persistent tilt from uneven weight—always clamp I (anti-windup) so it does not explode if you hold the robot sideways.',
+              formula: 'u = Kp·e + Ki·∫e dt + Kd·(de/dt)',
+              code: 'integral = constrain(integral + err * dt, -30.0f, 30.0f); // Anti-windup'
+            },
+            {
+              id: 's2_l4', tag: 'TUNING', title: 'Real Hardware Quirks: Gyro Bias & 50 Hz Latency',
+              summary: 'Calibrate gyro zero-offset on boot and respect RC servo slew rate limits.',
+              body: 'Every MPU6050 has a constant resting offset (e.g., +1.4°/s). Average 200 samples while still at startup and subtract it. Also remember RC servos update at 50 Hz (20 ms latency) and have a max rotation speed—huge Kd values will just amplify sensor noise and make MG90S gears buzz.',
+              formula: 'ω_clean = ω_raw - mean(ω_rest_200)',
+              code: '// Subtract gyroY_bias measured during 1s stationary startup'
+            }
+          ],
+          resources: [
+            { title: 'Brian Douglas — What Is PID Control?', type: 'Video', url: 'https://www.youtube.com/watch?v=wkfEZmsQqiA' },
+            { title: 'Brian Douglas — PID Tuning Guide', type: 'Video', url: 'https://www.youtube.com/watch?v=sFOEsA0Irjs' },
+            { title: 'Phil’s Lab — Sensor Fusion & Complementary Filter', type: 'Video', url: 'https://www.youtube.com/watch?v=BUW2OdAtzBw' }
+          ],
+          quiz: [
+            { q: '1. If you set Filter α = 1.00 (100% gyro, 0% accel), what happens over 2 minutes?', opts: ['The estimated angle slowly drifts away from true horizontal.', 'It becomes super noisy from vibration.', 'The IMU stops updating.'], ans: 0, exp: 'Without the accelerometer correction term, small gyro bias integrates into unbounded drift.' },
+            { q: '2. Your gimbal overshoots target and oscillates back and forth forever. Which gain dampens oscillation?', opts: ['Increase Kd (Derivative damping) or slightly lower Kp.', 'Increase Ki.', 'Remove Common Ground.'], ans: 0, exp: 'Derivative opposes velocity, acting like a shock absorber to stop ringing.' },
+            { q: '3. Why do we clamp the integral term (anti-windup)?', opts: ['So holding the robot tilted does not accumulate a massive offset that slams the servos later.', 'To save RAM.', 'To speed up I2C.'], ans: 0, exp: 'Unclamped integral windup causes huge overshoot once the disturbance is removed.' }
+          ]
+        },
+        {
+          num: 3,
+          shortTitle: '3-DOF Leg IK',
+          title: 'Stage 3 · 3-DOF Inverse Kinematics & Bezier Step Trajectory',
+          mission: 'Convert any target foot coordinate (X, Y, Z) into exact Hip, Thigh, and Knee servo angles and animate a single 3D-printed leg tracing a smooth walking step.',
+          goals: [
+            { id: 's3_g1', text: 'Measure exact axle-to-axle thigh (L1) & shin (L2) lengths with calipers' },
+            { id: 's3_g2', text: 'Solve Law of Cosines IK with workspace clamping (zero NaN crashes)' },
+            { id: 's3_g3', text: 'Run a Cubic Bezier D-shaped walking trajectory on a single bench leg' }
+          ],
+          build: {
+            parts: ['ESP32 + PCA9685 + 5V 3A Supply', '3× MG90S Servos (Hip, Thigh, Knee)', '1× 3D-Printed Leg + Desktop Test Stand', 'Digital Calipers (for L1, L2)'],
+            steps: [
+              'Command all 3 servos to 90° BEFORE screwing on the plastic servo horns so mechanical center matches software 90°.',
+              'Measure exact pivot-to-pivot L1 (thigh) and L2 (shin) in mm and enter them into your code.',
+              'Test static coordinates first: (0, -80) → (0, -100) → (25, -90) and verify the foot moves straight.',
+              'Enable the Cubic Bezier step loop and watch the foot lift cleanly and sweep flat along the table.'
+            ],
+            inoName: 'stage3_leg_ik.ino',
+            ino: `#include <math.h>\n\nconst float L1 = 55.0f; // Thigh mm\nconst float L2 = 55.0f; // Shin mm\n\nvoid solve2DIK(float x, float z, float &theta1, float &theta2, bool kneeBack = true) {\n  float D = sqrtf(x*x + z*z);\n  D = constrain(D, fabsf(L1 - L2) + 2.0f, L1 + L2 - 2.0f); // Prevent NaN\n  float cosK = constrain((L1*L1 + L2*L2 - D*D) / (2.0f * L1 * L2), -1.0f, 1.0f);\n  float kneeInt = acosf(cosK); // radians\n  float alpha = atan2f(x, -z);\n  float cosB = constrain((L1*L1 + D*D - L2*L2) / (2.0f * L1 * D), -1.0f, 1.0f);\n  float beta = acosf(cosB);\n  theta1 = (kneeBack ? (alpha - beta) : (alpha + beta)) * 57.2958f;\n  theta2 = kneeInt * 57.2958f;\n}`
+          },
+          lessons: [
+            {
+              id: 's3_l1', tag: 'IK MATH', title: 'Law of Cosines 2-Link & 3-DOF Leg Solver',
+              summary: 'Turn desired foot coordinates (X, Y, Z) into exact joint angles using triangle geometry.',
+              svg: DIAGRAMS.ikTriangle,
+              body: 'First solve the lateral hip roll angle in the Y-Z plane to find the effective leg length Z_eff = √(y² + z² - L_hip²). Then treat the thigh (L1), shin (L2), and reach distance D = √(x² + Z_eff²) as a triangle and apply the Law of Cosines to get thigh and knee angles.',
+              formula: 'D = √(x² + z²)   |   cos(θ2) = (L1² + L2² - D²) / (2·L1·L2)',
+              code: 'float cosK = constrain((L1*L1 + L2*L2 - D*D) / (2*L1*L2), -1.0f, 1.0f);\nfloat kneeRad = acosf(cosK);'
+            },
+            {
+              id: 's3_l2', tag: 'SAFETY', title: 'Workspace Clamping & Knee-Backward Config',
+              summary: 'Never feed values outside [-1, 1] into acos(), or NaN will slam your servos to the stops.',
+              body: 'If you command a foot target farther than L1 + L2, (L1²+L2²-D²)/(2·L1·L2) becomes < -1.0 and acos() returns NaN. Always clamp reach D to [|L1-L2|+2mm, L1+L2-2mm]. Flipping the sign of β switches between dog-style (knee backward) and insect-style (knee forward) posture.',
+              formula: '|L1 - L2| + 2mm  ≤  D  ≤  L1 + L2 - 2mm',
+              code: 'D = constrain(D, fabsf(L1 - L2) + 2.0f, L1 + L2 - 2.0f);'
+            },
+            {
+              id: 's3_l3', tag: 'TRAJECTORY', title: 'Cubic Bezier D-Shaped Walking Step',
+              summary: 'Lift the foot smoothly during swing phase and push straight back during stance phase.',
+              body: 'A walking step has two halves: Stance (foot on ground pushing linearly backward from +stride/2 to -stride/2) and Swing (foot lifting in a smooth Cubic Bezier arc from -stride/2 back to +stride/2). Bezier curves give zero vertical velocity at touchdown so the robot does not stomp.',
+              formula: 'B(t) = (1-t)³P0 + 3(1-t)²tP1 + 3(1-t)t²P2 + t³P3',
+              code: 'float u = 1.0f - t;\nfloat bz = u*u*u*p0z + 3*u*u*t*p1z + 3*u*t*t*p2z + t*t*t*p3z;'
+            },
+            {
+              id: 's3_l4', tag: 'CALIBRATION', title: 'Left/Right Mirroring & Trim Offsets',
+              summary: 'Left and right servos face opposite directions—handle mirroring cleanly in a calibration table.',
+              body: 'Never hardcode minus signs inside your IK math. Keep IK pure in physical millimeters/degrees, and convert to servo ticks in one single Hardware Abstraction Layer (HAL) function using a per-channel table: dir (+1 or -1) and trim_deg.',
+              formula: 'servo_deg = 90 + dir[ch] × (ik_deg + trim[ch])',
+              code: 'float cmd = 90.0f + CALIB[ch].dir * (deg + CALIB[ch].trim);'
+            }
+          ],
+          resources: [
+            { title: '3Blue1Brown — Essence of Linear Algebra', type: 'Video', url: 'https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab' },
+            { title: '3-DOF Leg Inverse Kinematics Derivation', type: 'Guide', url: 'https://raw.org/book/robotics/inverse-kinematics-of-a-3-dof-spider-robot-leg/' },
+            { title: 'Modern Robotics Textbook (Free PDF)', type: 'Guide', url: 'https://hades.mech.northwestern.edu/index.php/Modern_Robotics' }
+          ],
+          quiz: [
+            { q: '1. What happens in C++ if foot target distance D > L1 + L2 without clamping?', opts: ['acos() receives < -1.0 and returns NaN, breaking servo output.', 'The leg stretches longer.', 'The knee flips automatically.'], ans: 0, exp: 'Always clamp D to L1 + L2 - margin and clamp cosine inputs to [-1, 1].' },
+            { q: '2. Why attach servo horns AFTER commanding all servos to 90°?', opts: ['So mechanical center matches software 90° with minimal trim needed.', 'To save battery.', 'So I2C detects the servos.'], ans: 0, exp: 'Zeroing before horn assembly prevents hitting physical plastic stops.' },
+            { q: '3. Why use a Cubic Bezier curve for the swing phase instead of a sharp triangle?', opts: ['Smooth lift & soft zero-velocity touchdown reduce chassis bounce and gear shock.', 'It uses fewer legs.', 'It doubles battery voltage.'], ans: 0, exp: 'Smooth acceleration/deceleration keeps the IMU clean and protects MG90S gears.' }
+          ]
+        },
+        {
+          num: 4,
+          shortTitle: 'Full Robot Dog',
+          title: 'Stage 4 · Quadruped Gaits, 3D Body Pose & Battery Power',
+          mission: 'Coordinate all 4 legs in Creep & Trot gaits, rotate the chassis in 3D (Roll/Pitch/Yaw), and cut the tether using 2S 18650 batteries + your HENGE 8A UBEC.',
+          goals: [
+            { id: 's4_g1', text: 'Switch to 2S 18650 + HENGE 8A UBEC (jumper verified at 5V!)' },
+            { id: 's4_g2', text: 'Calibrate all 12 joints using calibration.h so the dog stands level' },
+            { id: 's4_g3', text: 'Walk forward in a Creep or Trot gait with live IMU pitch/roll balancing' }
+          ],
+          build: {
+            parts: ['All 12× MG90S Servos + Full 3D-Printed Chassis', '2× 18650 High-Drain Cells + Holder + Main Switch', 'HENGE 8A UBEC (5V Jumper!) + Mini360 5V Buck (for ESP32)', 'ESP32 + PCA9685 + MPU6050 + 1000µF Cap'],
+            steps: [
+              'Set HENGE 8A UBEC jumper to 5V and verify 5.0V with multimeter BEFORE connecting to PCA9685 V+.',
+              'Power ESP32 VIN from a separate Mini360 5V buck (fed from the same 2S battery) so servo surges never reset it.',
+              'Open Toolbox → Tab 2 (Calib.h + USB), click Zero All 90°, align all 12 horns, and export calibration.h.',
+              'Test static standing → 3D body Roll/Pitch/Yaw → Creep gait → Trot gait.'
+            ],
+            inoName: 'stage4_quadruped_gait.ino',
+            ino: `// Stage 4: Diagonal Trot Phase Offsets (FL, FR, RL, RR)\nconst float TROT_PHASE[4]  = {0.0f, 0.5f, 0.5f, 0.0f};\nconst float CREEP_PHASE[4] = {0.75f, 0.25f, 0.50f, 0.0f};\n\nvoid updateGait(float phase, float stride, float lift, bool isTrot) {\n  for (int leg = 0; leg < 4; leg++) {\n    float p = fmodf(phase + (isTrot ? TROT_PHASE[leg] : CREEP_PHASE[leg]), 1.0f);\n    float duty = isTrot ? 0.5f : 0.75f;\n    float x, z;\n    if (p < duty) { // Stance: push backward on ground\n      float s = p / duty;\n      x = stride * (0.5f - s); z = -95.0f;\n    } else { // Swing: lift & advance\n      float s = (p - duty) / (1.0f - duty);\n      x = stride * (-0.5f + s); z = -95.0f + sinf(s * 3.14159f) * lift;\n    }\n    // Feed (x, 0, z) into 3-DOF IK + calibration.h HAL\n  }\n}`
+          },
+          lessons: [
+            {
+              id: 's4_l1', tag: 'GAITS', title: 'Static Creep (75%) vs. Dynamic Trot (50%)',
+              summary: 'Start with Creep (3 feet always down) before unlocking fast diagonal Trot.',
+              svg: DIAGRAMS.gaitDiagram,
+              body: 'A Creep gait lifts only 1 foot at a time (75% duty factor) in the sequence RR → FR → RL → FL, keeping the Center of Mass inside the 3-foot support triangle. A Trot gait moves diagonal pairs (FL+RR, then FR+RL) 180° out of phase—faster and smoother, but requires your Center of Mass centered between front and back.',
+              formula: 'Trot Offsets: [0.0, 0.5, 0.5, 0.0]   |   Creep: [0.75, 0.25, 0.50, 0.0]',
+              code: 'float legPhase = fmodf(masterPhase + TROT_PHASE[leg], 1.0f);'
+            },
+            {
+              id: 's4_l2', tag: '3D POSE', title: 'Body Roll, Pitch & Yaw Rotation Matrices',
+              summary: 'Tilt or twist the whole chassis by shifting each foot target in the opposite direction.',
+              body: 'To pitch the body nose-up by +θ while feet stay planted on the floor, rotate each hip-to-foot vector by the inverse body rotation matrix R(-roll, -pitch, -yaw) before running each leg’s 3-DOF IK. That same matrix powers live IMU self-leveling on uneven floors!',
+              formula: 'P_foot_new = R_z(-yaw) · R_y(-pitch) · R_x(-roll) · P_foot',
+              code: '// Rotate foot vector by -roll, -pitch, -yaw, then call solve3DOFIK()'
+            },
+            {
+              id: 's4_l3', tag: 'BALANCE', title: 'Closing the Loop: IMU Feedback Into Body Pose',
+              summary: 'Feed your Stage 2 PID output directly into Stage 4 body pitch & roll.',
+              body: 'When the dog steps onto a tilted book or gets nudged, your Stage 2 Complementary Filter measures body roll/pitch error and your PID outputs a gentle correction angle that shifts the 4 foot Z-heights automatically.',
+              formula: 'pitch_cmd = user_pitch + PID_pitch(0 - imu_pitch)',
+              code: 'bodyPitch = targetPitch + pidPitch.update(0.0f - imuPitch, dt);'
+            },
+            {
+              id: 's4_l4', tag: 'FIRMWARE', title: 'Clean Dual-Core ESP32 Architecture',
+              summary: 'Run 100 Hz IMU + IK + PCA9685 on Core 1, and Wi-Fi / Web / Serial on Core 0.',
+              body: 'The ESP32 has two 240 MHz CPU cores. Putting Wi-Fi or Bluetooth on Core 0 guarantees your real-time 100 Hz motion loop on Core 1 never stutters when you send joystick or pose commands.',
+              formula: 'Core 0: Wi-Fi / Serial UI   |   Core 1: 100 Hz IMU → IK → PWM',
+              code: 'xTaskCreatePinnedToCore(motionTask, "Motion", 8192, NULL, 2, NULL, 1);'
+            }
+          ],
+          resources: [
+            { title: 'James Bruton — openDog Playlists', type: 'Video', url: 'https://www.youtube.com/user/jamesbruton/playlists' },
+            { title: 'OpenCat Quadruped Framework (GitHub)', type: 'Code', url: 'https://github.com/PetoiCamp/OpenCat-Quadruped-Robot' },
+            { title: 'SpotMicro C++ Motion Control (GitHub)', type: 'Code', url: 'https://github.com/mike4192/spotMicro' }
+          ],
+          quiz: [
+            { q: '1. In a Trot gait, which legs lift off the ground together?', opts: ['Diagonal pairs: FL+RR together, then FR+RL together.', 'Both front legs, then both back legs.', 'Both left legs, then both right legs.'], ans: 0, exp: 'Diagonal pairing balances the robot across the center line.' },
+            { q: '2. Why is Creep gait easier to balance at very slow speeds?', opts: ['3 feet stay on the ground at all times, forming a static support triangle.', 'It uses only 6 servos.', 'It disables the IMU.'], ans: 0, exp: 'As long as the Center of Mass sits inside the 3-foot triangle, the robot cannot tip.' },
+            { q: '3. What must you verify on the HENGE 8A UBEC before plugging in 12× MG90S servos?', opts: ['That the voltage jumper is set to 5V (not 6V or 7.4V).', 'That I2C is at 100 kHz.', 'That AD0 is pulled high.'], ans: 0, exp: '7.4V will rapidly overheat and burn out standard 5V MG90S micro servos.' }
+          ]
+        }
+      ];
+
+      /* =========================================================================
+         4. HARDWARE PINOUT SCHEMATIC & VISUAL TOOLS DATA
+      ========================================================================= */
+      let selectedPinId = 'esp_3v3';
+      const PINOUT_NODES = [
+        { id: 'esp_3v3', board: 'ESP32', pin: '3V3', volt: '3.3V Logic', wireColor: 'Sky Blue', dest: 'PCA9685 VCC + MPU6050 VCC', why: 'Powers ONLY the low-current digital logic chips (~15–20 mA total) so I2C voltage levels stay safely at 3.3V.', danger: 'NEVER connect servo motor power (V+) here — drawing >300 mA fries the ESP32 3.3V regulator.', color: '#38bdf8' },
+        { id: 'esp_gnd', board: 'ESP32', pin: 'GND', volt: '0V Reference', wireColor: 'Black / Grey', dest: 'PCA9685 GND + MPU6050 GND + 5V Supply GND', why: 'Creates a shared 0V Common Ground reference. Every I2C pulse and PWM signal is measured relative to GND.', danger: 'Without Common Ground, voltages float and servos stay dead or twitch wildly.', color: '#94a3b8' },
+        { id: 'esp_21', board: 'ESP32', pin: 'GPIO21 (SDA)', volt: '3.3V I2C Data', wireColor: 'Amber / Yellow', dest: 'PCA9685 SDA + MPU6050 SDA', why: 'Carries bidirectional I2C data packets to both the servo driver (0x40) and IMU (0x68) on one shared wire.', danger: 'Swapping SDA and SCL makes I2C scanner find 0 devices (harmless, just swap back).', color: '#fbbf24' },
+        { id: 'esp_22', board: 'ESP32', pin: 'GPIO22 (SCL)', volt: '3.3V I2C Clock', wireColor: 'Emerald / Green', dest: 'PCA9685 SCL + MPU6050 SCL', why: 'Provides the 400 kHz sync clock so ESP32 updates all 12 servos and reads tilt in <2 ms.', danger: 'Keep SDA/SCL short (<15 cm) and away from thick servo power wires to prevent I2C lockups.', color: '#34d399' },
+        { id: 'esp_vin', board: 'ESP32', pin: 'VIN / 5V', volt: '5.0V Logic Rail', wireColor: 'Pink / Red', dest: 'PC USB (Stages 1–3) or Mini360 5V Buck (Stage 4)', why: 'Gives the ESP32 its own clean 5V supply isolated from servo brownout dips while walking.', danger: 'Do NOT tie ESP32 VIN to PCA9685 V+ servo rail — servo spikes will reboot the ESP32.', color: '#f472b6' },
+        { id: 'pca_vplus', board: 'PCA9685', pin: 'V+ Terminal', volt: '5.0V High Current', wireColor: 'Thick Red (16–18 AWG)', dest: '5V 3A USB Brick (S1–S3) or HENGE 8A UBEC (S4) + 1000µF Cap', why: 'Feeds high-current 5V power (up to 8A) straight to the 12 servos while the 1000µF cap absorbs startup surges.', danger: 'Measure 5.0V with multimeter first! HENGE UBEC set to 7.4V will burn out MG90S servos.', color: '#fb7185' },
+        { id: 'pca_ch', board: 'PCA9685', pin: 'CH0 – CH11', volt: 'PWM / +5V / GND', wireColor: 'Orange · Red · Brown', dest: '12× MG90S Servo Connectors (FL, FR, RL, RR)', why: 'Each channel outputs an independent 50 Hz 12-bit PWM angle signal alongside 5V power and GND.', danger: 'Match plug orientation: Orange = PWM (top row), Red = V+ (mid), Brown = GND (bottom).', color: '#a78bfa' },
+        { id: 'mpu_ad0', board: 'MPU6050', pin: 'AD0 / INT', volt: '3.3V Logic', wireColor: 'Leave Open', dest: 'Leave Unconnected → Address stays 0x68', why: 'AD0 has an onboard pull-down resistor so the IMU stays at standard address 0x68.', danger: 'Connecting AD0 to 3.3V changes address to 0x69, causing mpu.begin(0x68) to fail.', color: '#22d3ee' }
+      ];
+
+      function renderPinoutSchematicSVG(activeId) {
+        const op = id => (!activeId || activeId === id) ? '1' : '0.22';
+        const sw = (id, base) => (activeId === id ? (base + 1.8) : base);
+        return `
+          <svg viewBox="0 0 860 390" class="w-full h-auto rounded-xl bg-lab-bg border border-lab-border select-none">
+            <defs>
+              <pattern id="pinGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+                <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#131c2e" stroke-width="0.8"/>
+              </pattern>
+            </defs>
+            <rect width="860" height="390" fill="url(#pinGrid)"/>
+            <text x="16" y="22" fill="#94a3b8" font-family="JetBrains Mono" font-size="10" font-weight="600">INTERACTIVE HARDWARE SCHEMATIC — CLICK ANY WIRE OR PIN TO INSPECT</text>
+
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_3v3" opacity="${op('esp_3v3')}">
+              <path d="M 195 100 L 290 100 L 290 156 L 345 156 M 290 100 L 290 56 L 635 56 L 635 76" fill="none" stroke="#38bdf8" stroke-width="${sw('esp_3v3', 2.4)}" stroke-linejoin="round"/>
+              <circle cx="290" cy="100" r="3.5" fill="#38bdf8"/>
+              <text x="455" y="50" fill="#38bdf8" font-family="JetBrains Mono" font-size="9" font-weight="700">3.3V LOGIC RAIL (VCC)</text>
+            </g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_gnd" opacity="${op('esp_gnd')}">
+              <path d="M 195 130 L 265 130 L 265 182 L 345 182 M 265 182 L 265 348 L 690 348 L 690 296 M 265 130 L 265 38 L 665 38 L 665 76" fill="none" stroke="#94a3b8" stroke-width="${sw('esp_gnd', 2.4)}" stroke-dasharray="6 3" stroke-linejoin="round"/>
+              <circle cx="265" cy="130" r="3.5" fill="#94a3b8"/><circle cx="265" cy="182" r="3.5" fill="#94a3b8"/>
+              <text x="430" y="366" fill="#94a3b8" font-family="JetBrains Mono" font-size="9" font-weight="700">COMMON GROUND (0V REFERENCE — MANDATORY)</text>
+            </g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_21" opacity="${op('esp_21')}">
+              <path d="M 195 186 L 308 186 L 308 208 L 345 208 M 308 186 L 308 118 L 695 118 L 695 76" fill="none" stroke="#fbbf24" stroke-width="${sw('esp_21', 2.4)}" stroke-linejoin="round"/>
+              <circle cx="308" cy="186" r="3.5" fill="#fbbf24"/>
+              <text x="530" y="112" fill="#fbbf24" font-family="JetBrains Mono" font-size="9" font-weight="700">I2C SDA (GPIO21)</text>
+            </g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_22" opacity="${op('esp_22')}">
+              <path d="M 195 216 L 322 216 L 322 234 L 345 234 M 322 216 L 322 136 L 725 136 L 725 76" fill="none" stroke="#34d399" stroke-width="${sw('esp_22', 2.4)}" stroke-linejoin="round"/>
+              <circle cx="322" cy="216" r="3.5" fill="#34d399"/>
+              <text x="530" y="131" fill="#34d399" font-family="JetBrains Mono" font-size="9" font-weight="700">I2C SCL (GPIO22 · 400kHz)</text>
+            </g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_vin" opacity="${op('esp_vin')}">
+              <path d="M 195 272 L 235 272 L 235 325 L 145 325" fill="none" stroke="#f472b6" stroke-width="${sw('esp_vin', 2.4)}" stroke-linejoin="round"/>
+              <rect x="24" y="308" width="124" height="34" rx="6" fill="#131b2b" stroke="#f472b6" stroke-width="1.4"/>
+              <text x="86" y="323" text-anchor="middle" fill="#f472b6" font-family="JetBrains Mono" font-size="9" font-weight="700">USB / Mini360 5V</text>
+              <text x="86" y="335" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">Clean ESP32 Rail</text>
+            </g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="pca_vplus" opacity="${op('pca_vplus')}">
+              <path d="M 468 290 L 468 320 L 650 320 L 650 296" fill="none" stroke="#fb7185" stroke-width="${sw('pca_vplus', 3.4)}" stroke-linejoin="round"/>
+              <text x="558" y="314" text-anchor="middle" fill="#fb7185" font-family="JetBrains Mono" font-size="9" font-weight="700">+5V HIGH CURRENT (UP TO 8A)</text>
+            </g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="pca_ch" opacity="${op('pca_ch')}">
+              <path d="M 555 184 L 620 184" fill="none" stroke="#fb923c" stroke-width="${sw('pca_ch', 2.2)}"/>
+              <path d="M 555 196 L 620 196" fill="none" stroke="#fb7185" stroke-width="${sw('pca_ch', 2.2)}"/>
+              <path d="M 555 208 L 620 208" fill="none" stroke="#92400e" stroke-width="${sw('pca_ch', 2.2)}"/>
+            </g>
+
+            <!-- ESP32 -->
+            <rect x="24" y="54" width="171" height="236" rx="10" fill="#111827" stroke="#38bdf8" stroke-width="1.8"/>
+            <rect x="66" y="46" width="88" height="16" rx="3" fill="#1e293b" stroke="#475569"/>
+            <text x="110" y="57" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">USB-C / MICRO</text>
+            <text x="110" y="78" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono" font-size="11" font-weight="700">ESP32 DevKit</text>
+            <rect x="40" y="88" width="60" height="44" rx="4" fill="#1e293b" stroke="#334155"/>
+            <text x="70" y="113" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">WROOM-32</text>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_3v3"><circle cx="195" cy="100" r="5" fill="#38bdf8"/><text x="184" y="103" text-anchor="end" fill="#e2e8f0" font-family="JetBrains Mono" font-size="9">3V3</text></g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_gnd"><circle cx="195" cy="130" r="5" fill="#94a3b8"/><text x="184" y="133" text-anchor="end" fill="#e2e8f0" font-family="JetBrains Mono" font-size="9">GND</text></g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_21"><circle cx="195" cy="186" r="5" fill="#fbbf24"/><text x="184" y="189" text-anchor="end" fill="#fbbf24" font-family="JetBrains Mono" font-size="9" font-weight="700">GPIO21 (SDA)</text></g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_22"><circle cx="195" cy="216" r="5" fill="#34d399"/><text x="184" y="219" text-anchor="end" fill="#34d399" font-family="JetBrains Mono" font-size="9" font-weight="700">GPIO22 (SCL)</text></g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="esp_vin"><circle cx="195" cy="272" r="5" fill="#f472b6"/><text x="184" y="275" text-anchor="end" fill="#f472b6" font-family="JetBrains Mono" font-size="9">VIN (5V)</text></g>
+
+            <!-- PCA9685 -->
+            <rect x="345" y="140" width="210" height="150" rx="10" fill="#0f2136" stroke="#34d399" stroke-width="1.8"/>
+            <text x="450" y="160" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono" font-size="11" font-weight="700">PCA9685 (0x40)</text>
+            <text x="355" y="160" fill="#38bdf8" font-family="JetBrains Mono" font-size="8">VCC</text><circle cx="345" cy="156" r="4" fill="#38bdf8"/>
+            <text x="355" y="186" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">GND</text><circle cx="345" cy="182" r="4" fill="#94a3b8"/>
+            <text x="355" y="212" fill="#fbbf24" font-family="JetBrains Mono" font-size="8">SDA</text><circle cx="345" cy="208" r="4" fill="#fbbf24"/>
+            <text x="355" y="238" fill="#34d399" font-family="JetBrains Mono" font-size="8">SCL</text><circle cx="345" cy="234" r="4" fill="#34d399"/>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="pca_vplus">
+              <circle cx="408" cy="252" r="16" fill="#1e293b" stroke="#fbbf24" stroke-width="1.5"/>
+              <text x="408" y="255" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono" font-size="7" font-weight="700">1000µF</text>
+              <rect x="448" y="266" width="44" height="24" rx="4" fill="#14532d" stroke="#34d399"/>
+              <text x="470" y="281" text-anchor="middle" fill="#f1f5f9" font-family="JetBrains Mono" font-size="8" font-weight="700">V+ GND</text>
+            </g>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="pca_ch">
+              <rect x="470" y="172" width="85" height="62" rx="5" fill="#131b2b" stroke="#a78bfa" stroke-width="1.4"/>
+              <text x="512" y="186" text-anchor="middle" fill="#fb923c" font-family="JetBrains Mono" font-size="8">PWM (Orange)</text>
+              <text x="512" y="199" text-anchor="middle" fill="#fb7185" font-family="JetBrains Mono" font-size="8">V+  (Red)</text>
+              <text x="512" y="212" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">GND (Brown)</text>
+              <text x="512" y="227" text-anchor="middle" fill="#a78bfa" font-family="JetBrains Mono" font-size="8" font-weight="700">CH0 – CH11</text>
+            </g>
+
+            <!-- MPU6050 -->
+            <rect x="615" y="76" width="220" height="72" rx="10" fill="#111827" stroke="#fbbf24" stroke-width="1.6"/>
+            <text x="725" y="128" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono" font-size="11" font-weight="700">MPU6050 IMU (0x68)</text>
+            <circle cx="635" cy="76" r="4" fill="#38bdf8"/><text x="635" y="92" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono" font-size="8">VCC</text>
+            <circle cx="665" cy="76" r="4" fill="#94a3b8"/><text x="665" y="92" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">GND</text>
+            <circle cx="695" cy="76" r="4" fill="#fbbf24"/><text x="695" y="92" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono" font-size="8">SDA</text>
+            <circle cx="725" cy="76" r="4" fill="#34d399"/><text x="725" y="92" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono" font-size="8">SCL</text>
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="mpu_ad0"><circle cx="785" cy="76" r="4" fill="#22d3ee"/><text x="785" y="92" text-anchor="middle" fill="#22d3ee" font-family="JetBrains Mono" font-size="8">AD0 (Open)</text></g>
+
+            <!-- MG90S -->
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="pca_ch">
+              <rect x="620" y="168" width="215" height="58" rx="8" fill="#131b2b" stroke="#a78bfa" stroke-width="1.5"/>
+              <text x="727" y="188" text-anchor="middle" fill="#a78bfa" font-family="JetBrains Mono" font-size="10" font-weight="700">MG90S Servo (×12)</text>
+              <text x="727" y="203" text-anchor="middle" fill="#e2e8f0" font-family="JetBrains Mono" font-size="8">Orange=PWM · Red=+5V · Brown=GND</text>
+              <text x="727" y="217" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">50 Hz · 500–2500 µs (0°–180°)</text>
+            </g>
+
+            <!-- Power Supply -->
+            <g class="svg-pin-hit cursor-pointer" data-pin-id="pca_vplus">
+              <rect x="620" y="242" width="215" height="56" rx="8" fill="#1f1218" stroke="#fb7185" stroke-width="1.8"/>
+              <text x="727" y="262" text-anchor="middle" fill="#fb7185" font-family="JetBrains Mono" font-size="10" font-weight="700">5V 3A Brick / HENGE 8A UBEC</text>
+              <text x="727" y="277" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono" font-size="8">UBEC Jumper MUST be set to 5V!</text>
+              <text x="727" y="290" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">Red → V+   |   Black → Common GND</text>
+            </g>
+          </svg>`;
+      }
+
+      const TOOLS_VISUALS = [
+        {
+          name: 'Digital Multimeter', stage: 'Essential · S1–S4',
+          purpose: 'Checks exact 5.0V rail output before plugging in servos and verifies Common Ground continuity.',
+          tip: 'Set dial to 20V DC (V⎓) for voltage checks. Use Continuity (🔊) with power OFF to verify ESP32 GND ↔ PCA9685 GND beeps.',
+          svg: `<svg viewBox="0 0 240 125" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border p-1">
+            <rect x="76" y="8" width="88" height="108" rx="10" fill="#1e293b" stroke="#fbbf24" stroke-width="1.6"/>
+            <rect x="86" y="18" width="68" height="26" rx="4" fill="#0b1f1a" stroke="#34d399"/>
+            <text x="120" y="36" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono" font-size="12" font-weight="700">5.02 V</text>
+            <circle cx="120" cy="72" r="17" fill="#0f172a" stroke="#64748b" stroke-width="1.5"/>
+            <line x1="120" y1="72" x2="108" y2="60" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round"/>
+            <circle cx="104" cy="103" r="5" fill="#090d14" stroke="#94a3b8" stroke-width="1.5"/>
+            <circle cx="136" cy="103" r="5" fill="#7f1d1d" stroke="#fb7185" stroke-width="1.5"/>
+            <path d="M 104 108 Q 65 118 36 82" fill="none" stroke="#94a3b8" stroke-width="2.2"/>
+            <path d="M 136 108 Q 175 118 204 82" fill="none" stroke="#fb7185" stroke-width="2.2"/>
+            <text x="28" y="74" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">GND</text>
+            <text x="194" y="74" fill="#fb7185" font-family="JetBrains Mono" font-size="8">+5V</text>
+          </svg>`
+        },
+        {
+          name: 'Cut USB Cable + Strippers', stage: 'S1–S3 Bench Power',
+          purpose: 'Turns any normal 5V 2A–3A phone brick into a safe bench servo supply without opening the brick.',
+          tip: 'Strip 6 mm from Red (+5V) and Black (GND). Tape off Green & White data wires separately so they never short.',
+          svg: `<svg viewBox="0 0 240 125" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border p-1">
+            <rect x="14" y="44" width="54" height="36" rx="5" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+            <text x="41" y="66" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono" font-size="9" font-weight="700">5V 3A</text>
+            <rect x="68" y="56" width="42" height="12" rx="3" fill="#334155"/>
+            <path d="M 110 58 C 136 58, 145 28, 185 28" fill="none" stroke="#fb7185" stroke-width="3"/>
+            <text x="165" y="20" fill="#fb7185" font-family="JetBrains Mono" font-size="8" font-weight="700">RED (+5V → V+)</text>
+            <path d="M 110 66 C 136 66, 145 96, 185 96" fill="none" stroke="#64748b" stroke-width="3"/>
+            <text x="155" y="112" fill="#94a3b8" font-family="JetBrains Mono" font-size="8" font-weight="700">BLACK (GND)</text>
+            <rect x="148" y="48" width="76" height="28" rx="5" fill="#131b2b" stroke="#475569" stroke-dasharray="3 2"/>
+            <text x="186" y="65" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="7.5">Tape off G/W</text>
+          </svg>`
+        },
+        {
+          name: 'Soldering Iron & Heat-Shrink', stage: 'S1–S4 · Headers',
+          purpose: 'Solders header pins onto MPU6050/PCA9685 and joins 16–18 AWG silicone battery wires cleanly.',
+          tip: 'Heat pad + pin together at 350°C for 2s, feed rosin-core solder into a shiny volcano shape, then shrink tubing over bare joints.',
+          svg: `<svg viewBox="0 0 240 125" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border p-1">
+            <rect x="18" y="16" width="78" height="18" rx="6" fill="#0284c7" stroke="#38bdf8"/>
+            <rect x="96" y="21" width="44" height="8" rx="2" fill="#94a3b8"/>
+            <polygon points="140,21 166,25 140,29" fill="#fbbf24"/>
+            <text x="57" y="28" text-anchor="middle" fill="#f1f5f9" font-family="JetBrains Mono" font-size="8" font-weight="700">350°C IRON</text>
+            <rect x="26" y="92" width="84" height="12" rx="2" fill="#14532d" stroke="#34d399"/>
+            <rect x="65" y="56" width="6" height="44" fill="#fbbf24"/>
+            <path d="M 52 92 Q 68 84 68 70 Q 68 84 84 92 Z" fill="#cbd5e1"/>
+            <text x="68" y="118" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono" font-size="8" font-weight="700">✓ SHINY VOLCANO</text>
+            <rect x="132" y="92" width="84" height="12" rx="2" fill="#14532d" stroke="#fb7185"/>
+            <rect x="171" y="56" width="6" height="44" fill="#fbbf24"/>
+            <circle cx="174" cy="82" r="10" fill="#64748b"/>
+            <text x="174" y="118" text-anchor="middle" fill="#fb7185" font-family="JetBrains Mono" font-size="8" font-weight="700">✗ COLD BLOB</text>
+          </svg>`
+        },
+        {
+          name: 'Digital Calipers (L1 & L2)', stage: 'S3–S4 · IK Math',
+          purpose: 'Measures exact center-of-axle to center-of-axle thigh (L1) and shin (L2) lengths in millimeters.',
+          tip: 'Even a 4 mm error shifts foot height and causes limping. Measure axle centers, not outer plastic edges!',
+          svg: `<svg viewBox="0 0 240 125" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border p-1">
+            <rect x="24" y="24" width="192" height="16" rx="2" fill="#334155" stroke="#64748b"/>
+            <rect x="24" y="24" width="12" height="46" rx="2" fill="#475569"/>
+            <rect x="134" y="24" width="12" height="46" rx="2" fill="#475569"/>
+            <rect x="92" y="16" width="62" height="28" rx="4" fill="#0f172a" stroke="#38bdf8"/>
+            <text x="123" y="34" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono" font-size="10" font-weight="700">55.0mm</text>
+            <line x1="36" y1="88" x2="134" y2="88" stroke="#34d399" stroke-width="8" stroke-linecap="round"/>
+            <circle cx="36" cy="88" r="5" fill="#090d14" stroke="#f1f5f9" stroke-width="2"/>
+            <circle cx="134" cy="88" r="5" fill="#090d14" stroke="#f1f5f9" stroke-width="2"/>
+            <text x="120" y="114" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">Measure axle-to-axle center</text>
+          </svg>`
+        },
+        {
+          name: 'HENGE 8A UBEC & 1000µF Cap', stage: 'S4 · Battery Power',
+          purpose: 'Steps 7.4V (2S 18650) down to regulated 5.0V @ 8A while the 1000µF cap absorbs millisecond surges.',
+          tip: 'Check TWO polarities: (1) UBEC jumper on 5V (never 7.4V). (2) Capacitor white minus (-) stripe goes to GND!',
+          svg: `<svg viewBox="0 0 240 125" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border p-1">
+            <rect x="16" y="22" width="110" height="72" rx="8" fill="#1f1218" stroke="#fb7185" stroke-width="1.6"/>
+            <text x="71" y="42" text-anchor="middle" fill="#fb7185" font-family="JetBrains Mono" font-size="9" font-weight="700">HENGE 8A UBEC</text>
+            <rect x="30" y="54" width="24" height="18" rx="3" fill="#14532d" stroke="#34d399"/>
+            <text x="42" y="66" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono" font-size="8" font-weight="700">5V</text>
+            <text x="72" y="66" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono" font-size="8">6V</text>
+            <text x="102" y="66" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono" font-size="8">7.4V</text>
+            <rect x="158" y="20" width="44" height="56" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+            <rect x="188" y="20" width="14" height="56" rx="4" fill="#cbd5e1"/>
+            <text x="195" y="42" text-anchor="middle" fill="#090d14" font-family="JetBrains Mono" font-size="11" font-weight="700">-</text>
+            <text x="195" y="62" text-anchor="middle" fill="#090d14" font-family="JetBrains Mono" font-size="11" font-weight="700">-</text>
+            <line x1="170" y1="76" x2="170" y2="108" stroke="#fb7185" stroke-width="2.4"/>
+            <line x1="192" y1="76" x2="192" y2="100" stroke="#94a3b8" stroke-width="2.4"/>
+            <text x="164" y="118" fill="#fb7185" font-family="JetBrains Mono" font-size="8">+5V</text>
+            <text x="196" y="110" fill="#94a3b8" font-family="JetBrains Mono" font-size="8">GND</text>
+          </svg>`
+        },
+        {
+          name: 'Bearings & M2/M3 Locknuts', stage: 'S2–S4 · Frame',
+          purpose: 'Assembles 3D-printed leg joints with low friction so MG90S servos don’t waste torque fighting plastic.',
+          tip: 'Use M2 screws for servo horns and M3 nylon locknuts on pivot joints. Tighten until snug, then back off 1/4 turn.',
+          svg: `<svg viewBox="0 0 240 125" class="w-full h-auto rounded-lg bg-lab-bg border border-lab-border p-1">
+            <circle cx="62" cy="56" r="26" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
+            <circle cx="62" cy="56" r="13" fill="#090d14" stroke="#94a3b8" stroke-width="2.5"/>
+            <text x="62" y="102" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono" font-size="8" font-weight="700">BEARING PIVOT</text>
+            <rect x="128" y="46" width="14" height="22" rx="3" fill="#64748b"/>
+            <rect x="142" y="52" width="60" height="10" rx="2" fill="#94a3b8"/>
+            <rect x="184" y="45" width="16" height="24" rx="3" fill="#0f2942" stroke="#34d399" stroke-width="1.6"/>
+            <text x="168" y="32" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono" font-size="8" font-weight="700">M3 + Locknut</text>
+            <text x="168" y="102" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono" font-size="8">Back off 1/4 turn</text>
+          </svg>`
+        }
+      ];
+
+      const TROUBLESHOOT_ITEMS = [
+        { title: 'ESP32 keeps rebooting when servos move', cause: 'Power rail brownout (< 3.3V) during servo startup current spike.', fix: 'Power PCA9685 V+ from a separate 5V 3A brick or 8A UBEC, keep ESP32 on USB/Mini360, add 1000µF cap, and link GNDs.' },
+        { title: 'I2C Scanner finds 0 devices', cause: 'Swapped SDA/SCL, missing 3.3V on VCC, or bad breadboard jumper.', fix: 'Verify GPIO21=SDA, GPIO22=SCL, 3.3V on VCC, and test with only 1 board plugged in first.' },
+        { title: 'Servos twitch wildly or ignore angles', cause: 'Missing Common Ground between ESP32 and PCA9685 / power supply.', fix: 'Use multimeter continuity mode (power OFF) to confirm ESP32 GND ↔ PCA9685 GND ↔ Supply GND.' },
+        { title: 'One leg bends backward or moves mirrored', cause: 'Left/right servo orientation is flipped in hardware.', fix: 'Flip dir between +1 and -1 in Toolbox → Tab 2 (Calib.h) rather than changing your IK math.' },
+        { title: 'Leg slams to physical stop when reaching far', cause: 'NaN from acos() when target distance exceeds L1 + L2.', fix: 'Clamp reach D to [|L1-L2|+2mm, L1+L2-2mm] and clamp cosine ratios to [-1.0, 1.0].' },
+        { title: 'MPU6050 angle drifts steadily over time', cause: 'Uncalibrated gyro bias or α set too close to 1.0.', fix: 'Average 200 gyro samples while still at startup to subtract bias, and set Complementary α ≈ 0.98.' }
+      ];
+
+      const FORMULA_SHEET = [
+        { name: 'PCA9685 12-Bit Ticks', eq: 'ticks = (pulse_us / 20000) × 4096' },
+        { name: 'Joint Torque (2-Leg Trot)', eq: 'τ_req = (Mass_kg / 2) × L1_cm × 1.8' },
+        { name: 'Complementary Filter', eq: 'θ = 0.98·(θ + ω·dt) + 0.02·θ_accel' },
+        { name: 'Discrete PID', eq: 'u = Kp·e + Ki·Σ(e·dt) + Kd·(e - e_prev)/dt' },
+        { name: '2-Link Knee IK (Cosines)', eq: 'cos(θ2) = (L1² + L2² - D²) / (2·L1·L2)' },
+        { name: 'Cubic Bezier Swing', eq: 'B(t) = (1-t)³P0 + 3(1-t)²tP1 + 3(1-t)t²P2 + t³P3' },
+        { name: 'Battery Runtime', eq: 'Minutes = (mAh / 1000) × 0.80 / Avg_Amps × 60' },
+        { name: 'Safe I2C Addresses', eq: 'PCA9685 = 0x40  |  MPU6050 = 0x68 (AD0 open)' }
+      ];
+
+      /* =========================================================================
+         5. HIDPI CANVAS AUTO-SYNC HELPER (ZERO SQUISHING / DISTORTION)
+      ========================================================================= */
+      let activeAnimId = null;
+      let activeObservers = [];
+      function cleanupLabs() {
+        if (activeAnimId) { cancelAnimationFrame(activeAnimId); activeAnimId = null; }
+        activeObservers.forEach(o => { try { o.disconnect(); } catch (e) {} });
+        activeObservers = [];
+      }
+
+      function syncHiDPICanvas(canvas) {
+        if (!canvas) return null;
+        const rect = canvas.getBoundingClientRect();
+        const w = Math.max(10, Math.round(rect.width));
+        const h = Math.max(10, Math.round(rect.height));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const targetW = Math.round(w * dpr);
+        const targetH = Math.round(h * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { ctx, w, h };
+      }
+
+      /* =========================================================================
+         6. PROGRESS & NAVIGATION RENDERING
+      ========================================================================= */
+      function getStageProgress(st) {
+        const ids = [...st.goals.map(g => g.id), ...st.lessons.map(l => l.id)];
+        const doneCount = ids.filter(id => !!state.done[id]).length;
+        return { doneCount, total: ids.length, pct: Math.round((doneCount / ids.length) * 100) };
+      }
+
+      function updateProgressUI() {
+        let totalDone = 0, totalAll = 0;
+        const nav = document.getElementById('stageNav');
+        nav.innerHTML = STAGES.map(st => {
+          const p = getStageProgress(st);
+          totalDone += p.doneCount;
+          totalAll += p.total;
+          const active = st.num === state.stage;
+          const complete = p.pct === 100;
+          return `
+            <button type="button" data-stage="${st.num}" class="stage-nav-btn text-left px-3 py-2 rounded-xl border transition flex items-center gap-2.5 ${active ? 'bg-sky-500/15 border-sky-400 text-white' : 'bg-lab-inset border-lab-border text-lab-muted hover:border-lab-accent/50'}">
+              <span class="w-6 h-6 rounded-lg font-mono text-[11px] font-bold flex items-center justify-center shrink-0 ${complete ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : active ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40' : 'bg-lab-bg text-lab-muted border border-lab-border'}">${complete ? '✓' : '0' + st.num}</span>
+              <div class="min-w-0 flex-1">
+                <div class="text-xs font-semibold truncate ${active ? 'text-white' : 'text-lab-fg'}">${st.shortTitle}</div>
+                <div class="font-mono text-[10px] text-lab-muted">${p.doneCount}/${p.total} done</div>
+              </div>
+              <span class="font-mono text-[10px] ${complete ? 'text-lab-emerald' : 'text-lab-muted'}">${p.pct}%</span>
+            </button>`;
+        }).join('');
+
+        nav.querySelectorAll('.stage-nav-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            switchStage(Number(btn.dataset.stage), true);
+            closeMobileMenu();
+          });
+        });
+
+        const overallPct = Math.round((totalDone / Math.max(1, totalAll)) * 100);
+        ['overallBarDesk', 'overallBarMob'].forEach(id => { const el = document.getElementById(id); if (el) el.style.width = overallPct + '%'; });
+        ['overallPctDesk', 'overallPctMob', 'statusOverallPct'].forEach(id => { const el = document.getElementById(id); if (el) el.textContent = overallPct + '%'; });
+
+        const cur = STAGES.find(s => s.num === state.stage) || STAGES[0];
+        const curP = getStageProgress(cur);
+        const mobPill = document.getElementById('mobileStagePill');
+        if (mobPill) mobPill.textContent = `S${cur.num} · ${curP.pct}%`;
+
+        const stageBar = document.getElementById('stageHeaderBar');
+        const stagePct = document.getElementById('stageHeaderPct');
+        if (stageBar) stageBar.style.width = curP.pct + '%';
+        if (stagePct) stagePct.textContent = curP.pct + '%';
+      }
+
+      /* =========================================================================
+         7. STAGE PAGE RENDERER
+      ========================================================================= */
+      function getSimExplainer(num) {
+        const map = {
+          1: {
+            see: 'Left: real-time joint lever-arm torque gauge (% of servo rating). Right: live 5V rail oscilloscope showing voltage dips against the 3.3V ESP32 brownout line.',
+            math: 'τ = (Mass / 2) × L1 × 1.8. Enabling Realistic RC/OCP models exponential 1000µF discharge and hard over-current trips on 0.5A USB.',
+            try: 'Switch Supply to USB 0.5A, turn 1000µF Cap OFF, and click Trigger Stall Surge to see the exact brownout that reboots an ESP32.'
+          },
+          2: {
+            see: 'Top: live self-balancing gimbal beam + P/I/D effort bars. Bottom: scrolling oscilloscope comparing raw noisy accel (amber) vs. clean filtered angle (blue).',
+            math: 'Complementary Filter θ = α(θ+ω·dt) + (1-α)θ_acc feeds a 100 Hz discrete PID loop with anti-windup clamping.',
+            try: 'Click P-Only Preset + Poke to watch endless oscillation, then raise Kd to dampen it. Toggle Real HW Drift + 50Hz to see servo latency.'
+          },
+          3: {
+            see: 'Interactive 2-link leg (Thigh L1 + Shin L2) solving Law of Cosines in real time. Click or drag anywhere on the canvas to move the foot.',
+            math: 'Reach D = √(x²+z²) is clamped inside the workspace ring so acos() never returns NaN. Animate Step traces a Cubic Bezier D-curve.',
+            try: 'Drag the foot outside the dashed reach circle to see workspace clamping protect the math, then flip Knee Backward vs Forward.'
+          },
+          4: {
+            see: 'Switch between 2D Top-Down Gait (Trot vs. Static Creep + CoM stability) and 3D Rotatable Body Pose solving all 4 legs live.',
+            math: 'Creep uses an exact 2D point-in-triangle stability test; 3D Pose applies inverse Roll/Pitch/Yaw rotation matrices to all 4 feet.',
+            try: 'In 2D Creep mode, drag CoM Fore/Aft until it turns red (TIPPING RISK). Then switch to 3D Body Pose and drag Roll, Pitch, and Yaw.'
+          }
+        };
+        const info = map[num];
+        return `
+          <details class="mt-3 rounded-xl bg-lab-inset border border-lab-border overflow-hidden">
+            <summary class="px-4 py-2.5 cursor-pointer font-mono text-xs text-lab-accent flex items-center justify-between select-none">
+              <span>? What is happening in this simulation?</span>
+              <span class="text-lab-muted">Expand ▾</span>
+            </summary>
+            <div class="px-4 pb-4 pt-2 border-t border-lab-border grid grid-cols-1 md:grid-cols-3 gap-3 text-xs text-lab-muted leading-relaxed">
+              <div class="p-3 rounded-lg bg-lab-surface border border-lab-border"><strong class="block text-lab-fg font-mono text-[10px] uppercase mb-1">1. What You’re Seeing</strong>${info.see}</div>
+              <div class="p-3 rounded-lg bg-lab-surface border border-lab-border"><strong class="block text-lab-accent font-mono text-[10px] uppercase mb-1">2. Math &amp; Physics Inside</strong>${info.math}</div>
+              <div class="p-3 rounded-lg bg-lab-surface border border-lab-border"><strong class="block text-lab-emerald font-mono text-[10px] uppercase mb-1">3. Experiment to Try</strong>${info.try}</div>
+            </div>
+          </details>`;
+      }
+
+      function getLabMarkup(num) {
+        if (num === 1) {
+          return `
+            <div class="space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap gap-1.5">
+                  <button type="button" data-s1-preset="mg90s" class="ui-btn px-2.5 py-1 font-mono text-[11px]">MG90S (2.2 kg·cm)</button>
+                  <button type="button" data-s1-preset="mg996r" class="ui-btn px-2.5 py-1 font-mono text-[11px]">MG996R (9.4 kg·cm)</button>
+                  <button type="button" data-s1-preset="ds3218" class="ui-btn px-2.5 py-1 font-mono text-[11px]">DS3218 (20 kg·cm)</button>
+                </div>
+                <span id="s1Verdict" class="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">PASS</span>
+              </div>
+              <div class="h-60 sm:h-64 w-full rounded-xl border border-lab-border overflow-hidden"><canvas id="simCanvas1" class="sim-canvas"></canvas></div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                  <div class="flex justify-between font-mono text-[11px]"><span>Robot Mass</span><span id="s1MassVal" class="text-lab-accent">0.42 kg</span></div>
+                  <input id="s1Mass" type="range" min="0.2" max="2.5" step="0.02" value="0.42" class="w-full" />
+                </label>
+                <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                  <div class="flex justify-between font-mono text-[11px]"><span>Thigh L1</span><span id="s1LenVal" class="text-lab-accent">5.5 cm</span></div>
+                  <input id="s1Len" type="range" min="3.5" max="14" step="0.5" value="5.5" class="w-full" />
+                </label>
+                <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                  <div class="flex justify-between font-mono text-[11px]"><span>Servo Torque</span><span id="s1TorqVal" class="text-lab-accent">2.2 kg·cm</span></div>
+                  <input id="s1Torq" type="range" min="1.5" max="22" step="0.1" value="2.2" class="w-full" />
+                </label>
+                <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                  <div class="flex justify-between font-mono text-[11px]"><span>Active Servos</span><span id="s1CntVal" class="text-lab-accent">6 servos</span></div>
+                  <input id="s1Cnt" type="range" min="1" max="12" step="1" value="6" class="w-full" />
+                </label>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" id="s1SupplyBtn" class="ui-btn ui-btn-active px-3 py-1.5 font-mono text-xs">Supply: 8A UBEC</button>
+                <button type="button" id="s1CapBtn" class="ui-btn ui-btn-active px-3 py-1.5 font-mono text-xs">1000µF Cap: ON</button>
+                <button type="button" id="s1PhysBtn" class="ui-btn px-3 py-1.5 font-mono text-xs">Realistic RC/OCP: OFF</button>
+                <button type="button" id="s1SurgeBtn" class="ui-btn-primary px-3.5 py-1.5 font-mono text-xs font-semibold">⚡ Trigger Stall Surge</button>
+              </div>
+            </div>`;
+        }
+        if (num === 2) {
+          return `
+            <div class="space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap gap-1.5">
+                  <button type="button" id="s2TunedBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px]">Tuned PID</button>
+                  <button type="button" id="s2POnlyBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px]">P-Only (Oscillates)</button>
+                  <button type="button" id="s2HwBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px]">Real HW Drift + 50Hz: OFF</button>
+                </div>
+                <button type="button" id="s2PokeBtn" class="ui-btn-primary px-3.5 py-1.5 font-mono text-xs font-semibold">Disturb / Poke Gimbal</button>
+              </div>
+              <div class="h-64 sm:h-72 w-full rounded-xl border border-lab-border overflow-hidden"><canvas id="simCanvas2" class="sim-canvas"></canvas></div>
+              <div class="grid grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Kp</span><span id="s2KpV" class="text-lab-accent">2.2</span></div>
+                  <input id="s2Kp" type="range" min="0" max="6" step="0.1" value="2.2" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Ki</span><span id="s2KiV" class="text-lab-accent">0.4</span></div>
+                  <input id="s2Ki" type="range" min="0" max="3" step="0.05" value="0.4" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Kd</span><span id="s2KdV" class="text-lab-accent">0.55</span></div>
+                  <input id="s2Kd" type="range" min="0" max="2" step="0.05" value="0.55" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Target</span><span id="s2TgtV" class="text-lab-emerald">0°</span></div>
+                  <input id="s2Tgt" type="range" min="-25" max="25" step="1" value="0" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Noise</span><span id="s2NoiseV" class="text-lab-amber">8°</span></div>
+                  <input id="s2Noise" type="range" min="0" max="25" step="1" value="8" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Filter α</span><span id="s2AlphaV" class="text-lab-accent">0.96</span></div>
+                  <input id="s2Alpha" type="range" min="0.5" max="0.99" step="0.01" value="0.96" class="w-full" />
+                </label>
+              </div>
+            </div>`;
+        }
+        if (num === 3) {
+          return `
+            <div class="space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap gap-1.5">
+                  <button type="button" id="s3WalkBtn" class="ui-btn-primary px-3 py-1.5 font-mono text-xs font-semibold">▶ Animate Bezier Step</button>
+                  <button type="button" id="s3KneeBtn" class="ui-btn px-3 py-1.5 font-mono text-xs">Knee: Backward (Dog)</button>
+                </div>
+                <span id="s3Status" class="font-mono text-xs text-lab-emerald">Drag foot directly on canvas</span>
+              </div>
+              <div class="h-64 sm:h-72 w-full rounded-xl border border-lab-border overflow-hidden"><canvas id="simCanvas3" class="sim-canvas cursor-crosshair"></canvas></div>
+              <div class="grid grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Foot X</span><span id="s3XV" class="text-lab-accent">0 mm</span></div>
+                  <input id="s3X" type="range" min="-85" max="85" step="1" value="0" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Foot Z</span><span id="s3ZV" class="text-lab-accent">-90 mm</span></div>
+                  <input id="s3Z" type="range" min="-115" max="-30" step="1" value="-90" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>L1 Thigh</span><span id="s3L1V" class="text-lab-accent">55 mm</span></div>
+                  <input id="s3L1" type="range" min="40" max="80" step="1" value="55" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>L2 Shin</span><span id="s3L2V" class="text-lab-accent">55 mm</span></div>
+                  <input id="s3L2" type="range" min="40" max="80" step="1" value="55" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Stride</span><span id="s3StrideV" class="text-lab-emerald">60 mm</span></div>
+                  <input id="s3Stride" type="range" min="20" max="100" step="2" value="60" class="w-full" />
+                </label>
+                <label class="p-2.5 rounded-xl bg-lab-inset border border-lab-border space-y-1">
+                  <div class="flex justify-between font-mono text-[10px]"><span>Step Lift</span><span id="s3LiftV" class="text-lab-emerald">28 mm</span></div>
+                  <input id="s3Lift" type="range" min="10" max="50" step="2" value="28" class="w-full" />
+                </label>
+              </div>
+            </div>`;
+        }
+        return `
+          <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap gap-1.5">
+                <button type="button" id="s4View2D" class="ui-btn ui-btn-active px-3 py-1.5 font-mono text-xs">2D Gait &amp; CoM</button>
+                <button type="button" id="s4View3D" class="ui-btn px-3 py-1.5 font-mono text-xs">3D Body-Pose &amp; 4-Leg IK</button>
+                <button type="button" id="s4GaitBtn" class="ui-btn px-3 py-1.5 font-mono text-xs">Gait: Trot (50%)</button>
+              </div>
+              <span id="s4Stab" class="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">BALANCED</span>
+            </div>
+            <div class="h-64 sm:h-72 w-full rounded-xl border border-lab-border overflow-hidden"><canvas id="simCanvas4" class="sim-canvas"></canvas></div>
+            <div id="s4Ctrl2D" class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                <div class="flex justify-between font-mono text-[11px]"><span>Gait Speed</span><span id="s4SpdV" class="text-lab-accent">1.0 Hz</span></div>
+                <input id="s4Spd" type="range" min="0.2" max="2.5" step="0.1" value="1.0" class="w-full" />
+              </label>
+              <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                <div class="flex justify-between font-mono text-[11px]"><span>CoM Fore / Aft</span><span id="s4ComXV" class="text-lab-accent">0%</span></div>
+                <input id="s4ComX" type="range" min="-45" max="45" step="1" value="0" class="w-full" />
+              </label>
+              <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                <div class="flex justify-between font-mono text-[11px]"><span>CoM Left / Right</span><span id="s4ComYV" class="text-lab-accent">0%</span></div>
+                <input id="s4ComY" type="range" min="-45" max="45" step="1" value="0" class="w-full" />
+              </label>
+            </div>
+            <div id="s4Ctrl3D" class="hidden grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                <div class="flex justify-between font-mono text-[11px]"><span>Roll</span><span id="s4RollV" class="text-lab-accent">0°</span></div>
+                <input id="s4Roll" type="range" min="-22" max="22" step="1" value="0" class="w-full" />
+              </label>
+              <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                <div class="flex justify-between font-mono text-[11px]"><span>Pitch</span><span id="s4PitchV" class="text-lab-accent">0°</span></div>
+                <input id="s4Pitch" type="range" min="-22" max="22" step="1" value="0" class="w-full" />
+              </label>
+              <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                <div class="flex justify-between font-mono text-[11px]"><span>Yaw</span><span id="s4YawV" class="text-lab-accent">0°</span></div>
+                <input id="s4Yaw" type="range" min="-25" max="25" step="1" value="0" class="w-full" />
+              </label>
+              <label class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-1.5">
+                <div class="flex justify-between font-mono text-[11px]"><span>Body Height</span><span id="s4HeightV" class="text-lab-emerald">95 mm</span></div>
+                <input id="s4Height" type="range" min="60" max="110" step="1" value="95" class="w-full" />
+              </label>
+            </div>
+          </div>`;
+      }
+
+      function switchStage(num, updateHash) {
+        cleanupLabs();
+        state.stage = Math.min(4, Math.max(1, num));
+        saveState();
+        if (updateHash) {
+          try { history.replaceState(null, '', '#stage-' + state.stage); } catch (e) {}
+        }
+
+        const st = STAGES.find(s => s.num === state.stage);
+        const mount = document.getElementById('stageMount');
+
+        mount.innerHTML = `
+          <!-- 1. STAGE GOAL HEADER -->
+          <section class="ui-card p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="space-y-1">
+                <span class="inline-block font-mono text-[10px] uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-400/30">Module 0${st.num} of 04</span>
+                <h1 class="text-xl sm:text-2xl font-bold text-white tracking-tight">${st.title}</h1>
+                <p class="text-sm text-lab-muted max-w-3xl leading-relaxed">${st.mission}</p>
+              </div>
+              <div class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-lab-inset border border-lab-border shrink-0">
+                <div class="w-20 h-2 rounded-full bg-lab-bg overflow-hidden">
+                  <div id="stageHeaderBar" class="h-full bg-lab-emerald transition-all" style="width:0%"></div>
+                </div>
+                <span id="stageHeaderPct" class="font-mono text-xs font-bold text-lab-emerald">0%</span>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
+              ${st.goals.map(g => `
+                <label class="flex items-start gap-2.5 p-3 rounded-xl bg-lab-inset border border-lab-border cursor-pointer hover:border-lab-accent/50 transition">
+                  <input type="checkbox" data-check-id="${g.id}" ${state.done[g.id] ? 'checked' : ''} class="mt-0.5 w-4 h-4 accent-emerald-400 rounded shrink-0" />
+                  <span class="text-xs leading-relaxed ${state.done[g.id] ? 'line-through text-lab-muted' : 'text-lab-fg'}">${g.text}</span>
+                </label>`).join('')}
+            </div>
+          </section>
+
+          <!-- 2. HANDS-ON BUILD, COMPONENTS & FIRMWARE DRAWER -->
+          <details class="ui-card overflow-hidden">
+            <summary class="px-5 py-4 cursor-pointer flex flex-wrap items-center justify-between gap-2 select-none hover:bg-lab-inset/50 transition">
+              <div class="flex items-center gap-2.5">
+                <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">BUILD &amp; TEST</span>
+                <span class="font-semibold text-sm text-white">Components Needed, Wiring Steps &amp; Full ${st.build.inoName}</span>
+              </div>
+              <span class="font-mono text-xs text-lab-muted">Click to expand ▾</span>
+            </summary>
+            <div class="px-5 pb-5 pt-2 border-t border-lab-border space-y-4">
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div class="rounded-xl bg-lab-inset border border-lab-border p-4 space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="font-mono text-[11px] font-semibold uppercase tracking-wider text-lab-accent">Components Needed</h3>
+                    <div class="flex flex-wrap gap-1.5">
+                      <button type="button" data-open-tool="pinout" class="ui-btn px-2 py-1 font-mono text-[10px]">Pinout Schematic</button>
+                      <button type="button" data-open-tool="tools" class="ui-btn px-2 py-1 font-mono text-[10px]">Visual Tools</button>
+                      <button type="button" data-open-tool="bom" class="ui-btn px-2 py-1 font-mono text-[10px]">Full BOM →</button>
+                    </div>
+                  </div>
+                  <ul class="space-y-1.5 text-xs text-lab-fg list-disc list-inside">
+                    ${st.build.parts.map(p => `<li>${p}</li>`).join('')}
+                  </ul>
+                </div>
+                <div class="rounded-xl bg-lab-inset border border-lab-border p-4 space-y-2.5">
+                  <h3 class="font-mono text-[11px] font-semibold uppercase tracking-wider text-lab-emerald">Bench Assembly &amp; Test Steps</h3>
+                  <ol class="space-y-1.5 text-xs text-lab-muted list-decimal list-inside leading-relaxed">
+                    ${st.build.steps.map(s => `<li>${s}</li>`).join('')}
+                  </ol>
+                </div>
+              </div>
+              <div class="rounded-xl bg-lab-bg border border-lab-border overflow-hidden">
+                <div class="px-3.5 py-2 bg-lab-inset border-b border-lab-border flex flex-wrap items-center justify-between gap-2">
+                  <span class="font-mono text-xs text-lab-accent">${st.build.inoName}</span>
+                  <div class="flex gap-1.5">
+                    <button type="button" id="copyInoBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px]">Copy Code</button>
+                    <button type="button" id="dlInoBtn" class="ui-btn-primary px-2.5 py-1 font-mono text-[11px]">Download .ino</button>
+                  </div>
+                </div>
+                <pre class="p-3.5 text-xs font-mono text-sky-200 overflow-x-auto leading-relaxed">${st.build.ino.replace(/</g, '&lt;')}</pre>
+              </div>
+            </div>
+          </details>
+
+          <!-- 3. INTERACTIVE LAB WORKBENCH -->
+          <section class="ui-card p-5 sm:p-6">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-lab-emerald animate-pulse"></span>
+                <h2 class="font-bold text-base text-white">Interactive Workbench — Stage ${st.num}</h2>
+              </div>
+              <span class="font-mono text-[10px] uppercase tracking-wider text-lab-muted">Live Physics &amp; Telemetry</span>
+            </div>
+            ${getLabMarkup(st.num)}
+            ${getSimExplainer(st.num)}
+          </section>
+
+          <!-- 4. THEORY LESSONS (CLICK TO EXPAND) -->
+          <section class="space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="font-bold text-base text-white">Core Theory &amp; Engineering Lessons</h2>
+              <div class="flex gap-1.5">
+                <button type="button" id="expandAllBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px]">Expand All</button>
+                <button type="button" id="collapseAllBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px]">Collapse All</button>
+              </div>
+            </div>
+            <div class="space-y-2.5" id="lessonList">
+              ${st.lessons.map((l, idx) => `
+                <article id="lesson-${l.id}" class="ui-card overflow-hidden">
+                  <div class="lesson-header px-4 sm:px-5 py-3.5 cursor-pointer flex items-start gap-3 hover:bg-lab-inset/50 transition">
+                    <input type="checkbox" data-check-id="${l.id}" ${state.done[l.id] ? 'checked' : ''} class="lesson-chk mt-1 w-4 h-4 accent-emerald-400 rounded shrink-0" />
+                    <div class="min-w-0 flex-1">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-lab-inset border border-lab-border text-lab-accent">${l.tag}</span>
+                        <h3 class="font-semibold text-sm text-white">${idx + 1}. ${l.title}</h3>
+                      </div>
+                      <p class="text-xs text-lab-muted mt-1">${l.summary}</p>
+                    </div>
+                    <span class="lesson-chev font-mono text-xs text-lab-muted shrink-0 mt-1">▾</span>
+                  </div>
+                  <div class="lesson-body hidden px-4 sm:px-5 pb-5 pt-3 border-t border-lab-border space-y-3 bg-lab-inset/30">
+                    ${l.svg ? `<div>${l.svg}</div>` : ''}
+                    <p class="text-sm text-lab-fg/90 leading-relaxed">${l.body}</p>
+                    <div class="p-3 rounded-xl bg-lab-bg border border-sky-400/30 font-mono text-xs text-sky-300 overflow-x-auto">${l.formula}</div>
+                    ${l.code ? `
+                      <div class="rounded-xl bg-lab-bg border border-lab-border overflow-hidden">
+                        <div class="px-3 py-1.5 bg-lab-inset border-b border-lab-border flex justify-between items-center">
+                          <span class="font-mono text-[10px] text-lab-muted">C++ Snippet</span>
+                          <button type="button" data-copy-snippet="${idx}" class="ui-btn px-2 py-0.5 font-mono text-[10px]">Copy</button>
+                        </div>
+                        <pre class="p-3 text-xs font-mono text-emerald-200 overflow-x-auto">${l.code.replace(/</g, '&lt;')}</pre>
+                      </div>` : ''}
+                  </div>
+                </article>`).join('')}
+            </div>
+          </section>
+
+          <!-- 5. CURATED STUDY VIDEOS & DOCS -->
+          <section class="ui-card p-5 space-y-3">
+            <h2 class="font-bold text-base text-white">Verified Study Videos &amp; Guides</h2>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+              ${st.resources.map(r => `
+                <div class="p-3.5 rounded-xl bg-lab-inset border border-lab-border flex flex-col justify-between gap-3">
+                  <div>
+                    <span class="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-lab-surface border border-lab-border text-lab-amber">${r.type}</span>
+                    <h3 class="font-semibold text-sm text-white mt-2 leading-snug">${r.title}</h3>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <a href="${r.url}" target="_blank" rel="noopener noreferrer" class="ui-btn-primary px-2.5 py-1 text-xs font-medium">Open ↗</a>
+                    ${r.type === 'Video' ? `<button type="button" data-popup-url="${r.url}" class="ui-btn px-2.5 py-1 text-xs">Mini Popup</button>` : ''}
+                    <button type="button" data-copy-url="${r.url}" class="ui-btn px-2.5 py-1 font-mono text-[11px]">Copy URL</button>
+                  </div>
+                </div>`).join('')}
+            </div>
+          </section>
+
+          <!-- 6. KNOWLEDGE CHECK + LAB NOTEBOOK -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <section class="lg:col-span-7 ui-card p-5 space-y-3.5">
+              <h2 class="font-bold text-base text-white">Stage ${st.num} Knowledge Check</h2>
+              ${st.quiz.map((q, qi) => {
+                const qKey = `s${st.num}_q${qi}`;
+                const picked = state.quiz[qKey];
+                return `
+                  <div class="p-3.5 rounded-xl bg-lab-inset border border-lab-border space-y-2">
+                    <p class="text-xs sm:text-sm font-medium text-white">${q.q}</p>
+                    <div class="space-y-1.5">
+                      ${q.opts.map((opt, oi) => {
+                        let cls = 'bg-lab-surface border-lab-border text-lab-fg hover:border-lab-accent';
+                        if (picked !== undefined) {
+                          if (oi === q.ans) cls = 'bg-emerald-500/15 border-emerald-400 text-emerald-200';
+                          else if (oi === picked) cls = 'bg-rose-500/15 border-rose-400 text-rose-200';
+                        }
+                        return `<button type="button" data-qkey="${qKey}" data-oi="${oi}" class="quiz-opt w-full text-left px-3 py-2 rounded-lg border text-xs transition ${cls}">${opt}</button>`;
+                      }).join('')}
+                    </div>
+                    ${picked !== undefined ? `<p class="text-[11px] font-mono ${picked === q.ans ? 'text-lab-emerald' : 'text-lab-amber'}">${picked === q.ans ? '✓ Correct: ' : '✗ Note: '}${q.exp}</p>` : ''}
+                  </div>`;
+              }).join('')}
+            </section>
+
+            <section class="lg:col-span-5 ui-card p-5 flex flex-col gap-3">
+              <div class="flex items-center justify-between">
+                <h2 class="font-bold text-base text-white">Stage ${st.num} Lab Notebook</h2>
+                <span class="font-mono text-[10px] text-lab-emerald">Auto-saved</span>
+              </div>
+              <p class="text-xs text-lab-muted">Record your measured L1/L2 lengths, servo ticks, gyro bias, or PID gains.</p>
+              <textarea id="stageNotes" rows="8" placeholder="Example: L1 = 55.2mm, L2 = 54.8mm, UBEC = 5.04V, Kp = 1.6..." class="w-full flex-1 rounded-xl bg-lab-inset border border-lab-border p-3 text-xs font-mono text-lab-fg placeholder-lab-muted/60 focus:outline-none focus:border-lab-accent">${state.notes['s' + st.num] || ''}</textarea>
+            </section>
+          </div>
+
+          <!-- 7. FOOTER STAGE NAV -->
+          <div class="flex items-center justify-between gap-3 pt-2 pb-8">
+            <button type="button" id="prevStageBtn" ${st.num === 1 ? 'disabled' : ''} class="ui-btn px-4 py-2 text-xs font-semibold ${st.num === 1 ? 'opacity-40 cursor-not-allowed' : ''}">← Previous Stage</button>
+            <span class="font-mono text-xs text-lab-muted">Stage ${st.num} / 4</span>
+            <button type="button" id="nextStageBtn" ${st.num === 4 ? 'disabled' : ''} class="ui-btn-primary px-4 py-2 text-xs font-semibold ${st.num === 4 ? 'opacity-40 cursor-not-allowed' : ''}">Next Stage →</button>
+          </div>
+        `;
+
+        // Wire up page events
+        mount.querySelectorAll('input[data-check-id]').forEach(chk => {
+          chk.addEventListener('click', e => e.stopPropagation());
+          chk.addEventListener('change', () => {
+            state.done[chk.dataset.checkId] = chk.checked;
+            saveState();
+            updateProgressUI();
+            const labelSpan = chk.nextElementSibling;
+            if (labelSpan && labelSpan.tagName === 'SPAN') {
+              labelSpan.classList.toggle('line-through', chk.checked);
+              labelSpan.classList.toggle('text-lab-muted', chk.checked);
+            }
+          });
+        });
+
+        mount.querySelectorAll('.lesson-header').forEach(hdr => {
+          hdr.addEventListener('click', () => {
+            const body = hdr.nextElementSibling;
+            const chev = hdr.querySelector('.lesson-chev');
+            const open = !body.classList.contains('hidden');
+            body.classList.toggle('hidden', open);
+            if (chev) chev.textContent = open ? '▾' : '▴';
+          });
+        });
+
+        document.getElementById('expandAllBtn').addEventListener('click', () => {
+          mount.querySelectorAll('.lesson-body').forEach(b => b.classList.remove('hidden'));
+          mount.querySelectorAll('.lesson-chev').forEach(c => c.textContent = '▴');
+        });
+        document.getElementById('collapseAllBtn').addEventListener('click', () => {
+          mount.querySelectorAll('.lesson-body').forEach(b => b.classList.add('hidden'));
+          mount.querySelectorAll('.lesson-chev').forEach(c => c.textContent = '▾');
+        });
+
+        mount.querySelectorAll('[data-copy-snippet]').forEach(btn => {
+          btn.addEventListener('click', () => copyText(st.lessons[Number(btn.dataset.copySnippet)].code, 'C++ snippet copied!'));
+        });
+        document.getElementById('copyInoBtn').addEventListener('click', () => copyText(st.build.ino, st.build.inoName + ' copied!'));
+        document.getElementById('dlInoBtn').addEventListener('click', () => downloadFile(st.build.inoName, st.build.ino));
+
+        mount.querySelectorAll('[data-popup-url]').forEach(btn => btn.addEventListener('click', () => openVideoPopup(btn.dataset.popupUrl)));
+        mount.querySelectorAll('[data-copy-url]').forEach(btn => btn.addEventListener('click', () => copyText(btn.dataset.copyUrl, 'URL copied!')));
+        mount.querySelectorAll('[data-open-tool]').forEach(btn => btn.addEventListener('click', () => openToolbox(btn.dataset.openTool)));
+
+        mount.querySelectorAll('.quiz-opt').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.quiz[btn.dataset.qkey] = Number(btn.dataset.oi);
+            saveState();
+            switchStage(state.stage, false);
+          });
+        });
+
+        const notesEl = document.getElementById('stageNotes');
+        notesEl.addEventListener('input', () => { state.notes['s' + st.num] = notesEl.value; saveState(); });
+
+        document.getElementById('prevStageBtn').addEventListener('click', () => { if (st.num > 1) { switchStage(st.num - 1, true); window.scrollTo({ top: 0, behavior: 'smooth' }); } });
+        document.getElementById('nextStageBtn').addEventListener('click', () => { if (st.num < 4) { switchStage(st.num + 1, true); window.scrollTo({ top: 0, behavior: 'smooth' }); } });
+
+        updateProgressUI();
+        initStageLab(st.num);
+        window.dispatchEvent(new CustomEvent('quadruped:stage-rendered', {
+          detail: { stage: st, mount, showToast, downloadFile }
+        }));
+      }
+
+      /* =========================================================================
+         8. INTERACTIVE SIMULATIONS (STAGES 1–4)
+      ========================================================================= */
+      function initStageLab(num) {
+        if (num === 1) {
+          const canvas = document.getElementById('simCanvas1');
+          const massIn = document.getElementById('s1Mass'), lenIn = document.getElementById('s1Len');
+          const torqIn = document.getElementById('s1Torq'), cntIn = document.getElementById('s1Cnt');
+          const supBtn = document.getElementById('s1SupplyBtn'), capBtn = document.getElementById('s1CapBtn'), physBtn = document.getElementById('s1PhysBtn');
+          let useUBEC = true, useCap = true, realistic = false, surge = 0;
+          const vHist = new Array(140).fill(5.0);
+
+          document.querySelectorAll('[data-s1-preset]').forEach(b => {
+            b.addEventListener('click', () => {
+              const p = b.dataset.s1Preset;
+              if (p === 'mg90s') { massIn.value = 0.42; lenIn.value = 5.5; torqIn.value = 2.2; }
+              if (p === 'mg996r') { massIn.value = 1.1; lenIn.value = 9.0; torqIn.value = 9.4; }
+              if (p === 'ds3218') { massIn.value = 1.8; lenIn.value = 11.0; torqIn.value = 20.0; }
+            });
+          });
+          supBtn.addEventListener('click', () => { useUBEC = !useUBEC; supBtn.textContent = useUBEC ? 'Supply: 8A UBEC' : 'Supply: USB 0.5A'; supBtn.classList.toggle('ui-btn-active', useUBEC); });
+          capBtn.addEventListener('click', () => { useCap = !useCap; capBtn.textContent = useCap ? '1000µF Cap: ON' : '1000µF Cap: OFF'; capBtn.classList.toggle('ui-btn-active', useCap); });
+          physBtn.addEventListener('click', () => { realistic = !realistic; physBtn.textContent = realistic ? 'Realistic RC/OCP: ON' : 'Realistic RC/OCP: OFF'; physBtn.classList.toggle('ui-btn-active', realistic); });
+          document.getElementById('s1SurgeBtn').addEventListener('click', () => { surge = 1.0; });
+
+          function loop1() {
+            const g = syncHiDPICanvas(canvas);
+            if (!g) return;
+            const { ctx, w, h } = g;
+            const mass = +massIn.value, L1 = +lenIn.value, rating = +torqIn.value, cnt = +cntIn.value;
+            document.getElementById('s1MassVal').textContent = mass.toFixed(2) + ' kg';
+            document.getElementById('s1LenVal').textContent = L1.toFixed(1) + ' cm';
+            document.getElementById('s1TorqVal').textContent = rating.toFixed(1) + ' kg·cm';
+            document.getElementById('s1CntVal').textContent = cnt + ' servos';
+
+            const reqT = (mass / 2) * L1 * 1.8;
+            const loadPct = (reqT / rating) * 100;
+            const verd = document.getElementById('s1Verdict');
+            if (loadPct <= 80) { verd.textContent = `PASS (${loadPct.toFixed(0)}%)`; verd.className = 'px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30'; }
+            else if (loadPct <= 100) { verd.textContent = `MARGINAL (${loadPct.toFixed(0)}%)`; verd.className = 'px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-400/30'; }
+            else { verd.textContent = `OVERLOAD (${loadPct.toFixed(0)}%)`; verd.className = 'px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-rose-500/15 text-rose-300 border border-rose-400/30'; }
+
+            surge = Math.max(0, surge - (useCap ? 0.025 : 0.05));
+            const stallPerServo = rating > 5 ? 1.8 : 0.65;
+            const amps = cnt * (0.14 + surge * stallPerServo);
+            const limit = useUBEC ? 8.0 : 0.5;
+            let v = 5.0 - (amps / limit) * (useCap ? 0.45 : 1.15);
+            if (realistic && amps > limit * 1.15) v = useCap ? Math.max(1.2, v - 1.5) : 0.4;
+            v = Math.max(0.2, Math.min(5.05, v + (Math.random() - 0.5) * 0.04));
+            vHist.push(v); vHist.shift();
+
+            ctx.fillStyle = '#070b11'; ctx.fillRect(0, 0, w, h);
+            const split = Math.round(w * 0.44);
+            ctx.strokeStyle = '#1e293b'; ctx.beginPath(); ctx.moveTo(split, 10); ctx.lineTo(split, h - 10); ctx.stroke();
+
+            // Left: Lever Arm Torque Gauge
+            const cx = split * 0.5, cy = h * 0.56, r = Math.min(split, h) * 0.28;
+            ctx.fillStyle = '#94a3b8'; ctx.font = '600 10px JetBrains Mono';
+            ctx.fillText('JOINT TORQUE & LEVER', 12, 20);
+            ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI, 0); ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 8; ctx.stroke();
+            const fillAng = Math.PI + Math.min(1.2, loadPct / 100) * Math.PI;
+            ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI, Math.min(Math.PI * 2, fillAng));
+            ctx.strokeStyle = loadPct > 100 ? '#fb7185' : loadPct > 80 ? '#fbbf24' : '#34d399';
+            ctx.lineWidth = 8; ctx.stroke();
+
+            const sagAng = Math.min(0.45, (loadPct / 120) * 0.35);
+            const armLen = Math.min(split * 0.35, 32 + L1 * 4);
+            const ex = cx + Math.cos(sagAng) * armLen, ey = cy + Math.sin(sagAng) * armLen;
+            ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ex, ey); ctx.stroke();
+            ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#fb7185'; ctx.fillText('↓ F_g', ex - 10, ey + 18);
+            ctx.fillStyle = '#e2e8f0'; ctx.fillText(`Req: ${reqT.toFixed(2)} / ${rating.toFixed(1)} kg·cm`, 12, h - 12);
+
+            // Right: 5V Power Rail Scope
+            const sx = split + 14, sw = w - split - 24, sy = 28, sh = h - 42;
+            ctx.fillStyle = '#94a3b8'; ctx.fillText(`5V RAIL SCOPE   ${v.toFixed(2)}V   ${amps.toFixed(1)}A`, sx, 20);
+            ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 1; ctx.strokeRect(sx, sy, sw, sh);
+            const brownY = sy + sh * (1 - 3.3 / 5.5);
+            ctx.fillStyle = 'rgba(251,113,133,0.12)'; ctx.fillRect(sx, brownY, sw, sy + sh - brownY);
+            ctx.fillStyle = '#fb7185'; ctx.fillText('3.3V BROWNOUT ZONE', sx + 6, brownY + 12);
+            ctx.beginPath();
+            vHist.forEach((val, i) => {
+              const px = sx + (i / (vHist.length - 1)) * sw;
+              const py = sy + sh * (1 - val / 5.5);
+              if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            });
+            ctx.strokeStyle = v < 3.3 ? '#fb7185' : '#38bdf8'; ctx.lineWidth = 2; ctx.stroke();
+
+            activeAnimId = requestAnimationFrame(loop1);
+          }
+          loop1();
+        } else if (num === 2) {
+          const canvas = document.getElementById('simCanvas2');
+          const kpIn = document.getElementById('s2Kp'), kiIn = document.getElementById('s2Ki'), kdIn = document.getElementById('s2Kd');
+          const tgtIn = document.getElementById('s2Tgt'), noiseIn = document.getElementById('s2Noise'), alphaIn = document.getElementById('s2Alpha');
+          let trueAng = 14, vel = 0, estAng = 14, integ = 0, prevErr = 0, hwMode = false, tick = 0, heldCmd = 0;
+          const hEst = new Array(140).fill(0), hRaw = new Array(140).fill(0), hTgt = new Array(140).fill(0);
+
+          document.getElementById('s2TunedBtn').addEventListener('click', () => { kpIn.value = 2.2; kiIn.value = 0.4; kdIn.value = 0.55; });
+          document.getElementById('s2POnlyBtn').addEventListener('click', () => { kpIn.value = 3.8; kiIn.value = 0; kdIn.value = 0; vel = 15; });
+          document.getElementById('s2PokeBtn').addEventListener('click', () => { vel += (Math.random() > 0.5 ? 1 : -1) * 95; });
+          const hwBtn = document.getElementById('s2HwBtn');
+          hwBtn.addEventListener('click', () => { hwMode = !hwMode; hwBtn.textContent = hwMode ? 'Real HW Drift + 50Hz: ON' : 'Real HW Drift + 50Hz: OFF'; hwBtn.classList.toggle('ui-btn-active', hwMode); });
+
+          function loop2() {
+            const g = syncHiDPICanvas(canvas);
+            if (!g) return;
+            const { ctx, w, h } = g;
+            const Kp = +kpIn.value, Ki = +kiIn.value, Kd = +kdIn.value, tgt = +tgtIn.value, noise = +noiseIn.value, alpha = +alphaIn.value;
+            document.getElementById('s2KpV').textContent = Kp.toFixed(1);
+            document.getElementById('s2KiV').textContent = Ki.toFixed(2);
+            document.getElementById('s2KdV').textContent = Kd.toFixed(2);
+            document.getElementById('s2TgtV').textContent = tgt + '°';
+            document.getElementById('s2NoiseV').textContent = noise + '°';
+            document.getElementById('s2AlphaV').textContent = alpha.toFixed(2);
+
+            const dt = 0.016;
+            const rawAcc = trueAng + (Math.random() - 0.5) * 2 * noise;
+            const gyroMeas = vel + (hwMode ? 2.5 : 0);
+            estAng = alpha * (estAng + gyroMeas * dt) + (1 - alpha) * rawAcc;
+
+            const err = tgt - estAng;
+            integ = Math.max(-25, Math.min(25, integ + err * dt));
+            const deriv = (err - prevErr) / dt; prevErr = err;
+            const pTerm = Kp * err, iTerm = Ki * integ, dTerm = Kd * deriv;
+            const rawCmd = Math.max(-180, Math.min(180, pTerm + iTerm + dTerm));
+            tick++;
+            if (!hwMode || tick % 2 === 0) heldCmd = rawCmd;
+            vel += (heldCmd * 1.4 - vel * 0.35) * dt;
+            trueAng = Math.max(-45, Math.min(45, trueAng + vel * dt));
+
+            hEst.push(estAng); hEst.shift();
+            hRaw.push(rawAcc); hRaw.shift();
+            hTgt.push(tgt); hTgt.shift();
+
+            ctx.fillStyle = '#070b11'; ctx.fillRect(0, 0, w, h);
+            const topH = h * 0.45;
+            // Gimbal Beam
+            const cx = w * 0.32, cy = topH * 0.55, bLen = Math.min(w * 0.22, 85);
+            const rad = (trueAng * Math.PI) / 180;
+            ctx.strokeStyle = '#334155'; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(cx - bLen, cy); ctx.lineTo(cx + bLen, cy); ctx.stroke(); ctx.setLineDash([]);
+            ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(cx - Math.cos(rad) * bLen, cy - Math.sin(rad) * bLen); ctx.lineTo(cx + Math.cos(rad) * bLen, cy + Math.sin(rad) * bLen); ctx.stroke();
+            ctx.fillStyle = '#fbbf24'; ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#e2e8f0'; ctx.font = '600 10px JetBrains Mono';
+            ctx.fillText(`True: ${trueAng.toFixed(1)}°  Est: ${estAng.toFixed(1)}°`, 12, 18);
+
+            // P/I/D Bars
+            const bx = w * 0.62, bw = w * 0.34;
+            [['P', pTerm, '#38bdf8', 22], ['I', iTerm, '#34d399', 46], ['D', dTerm, '#fbbf24', 70]].forEach(([lbl, val, col, y]) => {
+              ctx.fillStyle = '#94a3b8'; ctx.fillText(lbl, bx, y + 10);
+              ctx.fillStyle = '#131b2b'; ctx.fillRect(bx + 18, y, bw - 22, 12);
+              const mid = bx + 18 + (bw - 22) / 2;
+              const barW = Math.max(-(bw - 22) / 2, Math.min((bw - 22) / 2, (val / 80) * ((bw - 22) / 2)));
+              ctx.fillStyle = col; ctx.fillRect(mid, y, barW, 12);
+            });
+
+            // Scope
+            const sx = 12, sy = topH + 8, sw = w - 24, sh = h - topH - 18;
+            ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 1; ctx.strokeRect(sx, sy, sw, sh);
+            const plot = (arr, col, lw) => {
+              ctx.beginPath();
+              arr.forEach((v, i) => {
+                const px = sx + (i / (arr.length - 1)) * sw;
+                const py = sy + sh * (0.5 - v / 90);
+                if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+              });
+              ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.stroke();
+            };
+            plot(hRaw, 'rgba(251,191,36,0.35)', 1.2);
+            plot(hTgt, '#34d399', 1.4);
+            plot(hEst, '#38bdf8', 2.2);
+            ctx.fillStyle = '#94a3b8'; ctx.fillText('Blue=Filtered  Amber=Raw Accel  Green=Target', sx + 6, sy + 13);
+
+            activeAnimId = requestAnimationFrame(loop2);
+          }
+          loop2();
+        } else if (num === 3) {
+          const canvas = document.getElementById('simCanvas3');
+          const xIn = document.getElementById('s3X'), zIn = document.getElementById('s3Z');
+          const l1In = document.getElementById('s3L1'), l2In = document.getElementById('s3L2');
+          const strIn = document.getElementById('s3Stride'), lftIn = document.getElementById('s3Lift');
+          const walkBtn = document.getElementById('s3WalkBtn'), kneeBtn = document.getElementById('s3KneeBtn');
+          let walking = false, kneeBack = true, phase = 0, dragging = false;
+
+          walkBtn.addEventListener('click', () => { walking = !walking; walkBtn.textContent = walking ? '⏸ Pause Step' : '▶ Animate Bezier Step'; });
+          kneeBtn.addEventListener('click', () => { kneeBack = !kneeBack; kneeBtn.textContent = kneeBack ? 'Knee: Backward (Dog)' : 'Knee: Forward (Insect)'; });
+
+          function setFromPointer(clientX, clientY) {
+            const rect = canvas.getBoundingClientRect();
+            const cx = rect.width * 0.5, cy = rect.height * 0.22, sc = Math.min(rect.width, rect.height) / 170;
+            const mx = (clientX - rect.left - cx) / sc;
+            const mz = -(clientY - rect.top - cy) / sc;
+            walking = false; walkBtn.textContent = '▶ Animate Bezier Step';
+            xIn.value = Math.round(Math.max(-85, Math.min(85, mx)));
+            zIn.value = Math.round(Math.max(-115, Math.min(-30, mz)));
+          }
+          canvas.addEventListener('mousedown', e => { dragging = true; setFromPointer(e.clientX, e.clientY); });
+          window.addEventListener('mouseup', () => { dragging = false; });
+          canvas.addEventListener('mousemove', e => { if (dragging) setFromPointer(e.clientX, e.clientY); });
+          canvas.addEventListener('touchstart', e => { dragging = true; setFromPointer(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+          canvas.addEventListener('touchmove', e => { if (dragging) setFromPointer(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+          canvas.addEventListener('touchend', () => { dragging = false; });
+
+          function loop3() {
+            const g = syncHiDPICanvas(canvas);
+            if (!g) return;
+            const { ctx, w, h } = g;
+            const L1 = +l1In.value, L2 = +l2In.value, stride = +strIn.value, lift = +lftIn.value;
+            if (walking) {
+              phase = (phase + 0.015) % 1;
+              if (phase < 0.5) {
+                const s = phase / 0.5;
+                xIn.value = (stride * (0.5 - s)).toFixed(0);
+                zIn.value = -90;
+              } else {
+                const t = (phase - 0.5) / 0.5, u = 1 - t;
+                const x0 = -stride / 2, x3 = stride / 2;
+                const bx = u * u * u * x0 + 3 * u * u * t * x0 + 3 * u * t * t * x3 + t * t * t * x3;
+                const bz = -90 + (3 * u * u * t * lift + 3 * u * t * t * lift) * 1.35;
+                xIn.value = bx.toFixed(0);
+                zIn.value = bz.toFixed(0);
+              }
+            }
+            const tx = +xIn.value, tz = +zIn.value;
+            document.getElementById('s3XV').textContent = tx + ' mm';
+            document.getElementById('s3ZV').textContent = tz + ' mm';
+            document.getElementById('s3L1V').textContent = L1 + ' mm';
+            document.getElementById('s3L2V').textContent = L2 + ' mm';
+            document.getElementById('s3StrideV').textContent = stride + ' mm';
+            document.getElementById('s3LiftV').textContent = lift + ' mm';
+
+            const rawD = Math.hypot(tx, tz);
+            const minD = Math.abs(L1 - L2) + 2, maxD = L1 + L2 - 2;
+            const clamped = rawD < minD || rawD > maxD;
+            const D = Math.max(minD, Math.min(maxD, rawD));
+            const fx = rawD > 0 ? tx * (D / rawD) : 0, fz = rawD > 0 ? tz * (D / rawD) : -D;
+
+            const cosK = Math.max(-1, Math.min(1, (L1 * L1 + L2 * L2 - D * D) / (2 * L1 * L2)));
+            const kneeInt = Math.acos(cosK);
+            const alpha = Math.atan2(fx, -fz);
+            const cosB = Math.max(-1, Math.min(1, (L1 * L1 + D * D - L2 * L2) / (2 * L1 * D)));
+            const beta = Math.acos(cosB);
+            const t1 = kneeBack ? (alpha - beta) : (alpha + beta);
+
+            const cx = w * 0.5, cy = h * 0.22, sc = Math.min(w, h) / 170;
+            const kx = cx + Math.sin(t1) * L1 * sc, ky = cy + Math.cos(t1) * L1 * sc;
+            const ex = cx + fx * sc, ey = cy - fz * sc;
+
+            ctx.fillStyle = '#070b11'; ctx.fillRect(0, 0, w, h);
+            // Workspace circle
+            ctx.strokeStyle = 'rgba(56,189,248,0.18)'; ctx.setLineDash([5, 5]); ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.arc(cx, cy, maxD * sc, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+            // Bezier preview
+            ctx.strokeStyle = 'rgba(52,211,153,0.35)'; ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            for (let i = 0; i <= 24; i++) {
+              const t = i / 24, u = 1 - t;
+              const bx = u * u * u * (-stride / 2) + 3 * u * u * t * (-stride / 2) + 3 * u * t * t * (stride / 2) + t * t * t * (stride / 2);
+              const bz = -90 + (3 * u * u * t * lift + 3 * u * t * t * lift) * 1.35;
+              const px = cx + bx * sc, py = cy - bz * sc;
+              if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            }
+            ctx.lineTo(cx - (stride / 2) * sc, cy + 90 * sc); ctx.stroke();
+
+            // Links
+            ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(kx, ky); ctx.stroke();
+            ctx.strokeStyle = '#34d399'; ctx.lineWidth = 6;
+            ctx.beginPath(); ctx.moveTo(kx, ky); ctx.lineTo(ex, ey); ctx.stroke();
+            ctx.fillStyle = '#f1f5f9'; ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#fbbf24'; ctx.beginPath(); ctx.arc(kx, ky, 5, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = clamped ? '#fb7185' : '#34d399'; ctx.beginPath(); ctx.arc(ex, ey, 6, 0, Math.PI * 2); ctx.fill();
+
+            ctx.fillStyle = '#e2e8f0'; ctx.font = '600 11px JetBrains Mono';
+            ctx.fillText(`θ1 Thigh: ${(t1 * 57.2958).toFixed(1)}°   θ2 Knee: ${(kneeInt * 57.2958).toFixed(1)}°   Reach D: ${D.toFixed(1)}mm`, 12, 20);
+            const stEl = document.getElementById('s3Status');
+            stEl.textContent = clamped ? 'CLAMPED (Protected from NaN)' : 'IN WORKSPACE (OK)';
+            stEl.className = 'font-mono text-xs ' + (clamped ? 'text-lab-rose' : 'text-lab-emerald');
+
+            activeAnimId = requestAnimationFrame(loop3);
+          }
+          loop3();
+        } else if (num === 4) {
+          const canvas = document.getElementById('simCanvas4');
+          const v2Btn = document.getElementById('s4View2D'), v3Btn = document.getElementById('s4View3D'), gBtn = document.getElementById('s4GaitBtn');
+          const c2 = document.getElementById('s4Ctrl2D'), c3 = document.getElementById('s4Ctrl3D');
+          const spdIn = document.getElementById('s4Spd'), cxIn = document.getElementById('s4ComX'), cyIn = document.getElementById('s4ComY');
+          const rIn = document.getElementById('s4Roll'), pIn = document.getElementById('s4Pitch'), yIn = document.getElementById('s4Yaw'), hIn = document.getElementById('s4Height');
+          let view3D = false, isTrot = true, phase = 0;
+
+          v2Btn.addEventListener('click', () => { view3D = false; v2Btn.classList.add('ui-btn-active'); v3Btn.classList.remove('ui-btn-active'); c2.classList.remove('hidden'); c3.classList.add('hidden'); });
+          v3Btn.addEventListener('click', () => { view3D = true; v3Btn.classList.add('ui-btn-active'); v2Btn.classList.remove('ui-btn-active'); c3.classList.remove('hidden'); c2.classList.add('hidden'); });
+          gBtn.addEventListener('click', () => { isTrot = !isTrot; gBtn.textContent = isTrot ? 'Gait: Trot (50%)' : 'Gait: Creep (75%)'; });
+
+          function ptInTri(px, py, a, b, c) {
+            const sign = (p1, p2, p3) => (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+            const d1 = sign({ x: px, y: py }, a, b), d2 = sign({ x: px, y: py }, b, c), d3 = sign({ x: px, y: py }, c, a);
+            return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+          }
+
+          function loop4() {
+            const g = syncHiDPICanvas(canvas);
+            if (!g) return;
+            const { ctx, w, h } = g;
+            ctx.fillStyle = '#070b11'; ctx.fillRect(0, 0, w, h);
+
+            if (!view3D) {
+              const spd = +spdIn.value, comX = +cxIn.value, comY = +cyIn.value;
+              document.getElementById('s4SpdV').textContent = spd.toFixed(1) + ' Hz';
+              document.getElementById('s4ComXV').textContent = comX + '%';
+              document.getElementById('s4ComYV').textContent = comY + '%';
+              phase = (phase + spd * 0.012) % 1;
+
+              const offsets = isTrot ? [0, 0.5, 0.5, 0] : [0.75, 0.25, 0.5, 0];
+              const duty = isTrot ? 0.5 : 0.75;
+              const cx = w * 0.34, cy = h * 0.5, bw = 110, bh = 74;
+              const legs = [
+                { name: 'FL', x: cx + bw / 2, y: cy - bh / 2 },
+                { name: 'FR', x: cx + bw / 2, y: cy + bh / 2 },
+                { name: 'RL', x: cx - bw / 2, y: cy - bh / 2 },
+                { name: 'RR', x: cx - bw / 2, y: cy + bh / 2 }
+              ];
+              const down = [];
+              legs.forEach((lg, i) => {
+                lg.onGround = ((phase + offsets[i]) % 1) < duty;
+                if (lg.onGround) down.push(lg);
+              });
+
+              const mx = cx + (comX / 100) * bw, my = cy + (comY / 100) * bh;
+              let stable = true;
+              if (down.length >= 3) {
+                stable = ptInTri(mx, my, down[0], down[1], down[2]);
+                ctx.fillStyle = stable ? 'rgba(52,211,153,0.16)' : 'rgba(251,113,133,0.2)';
+                ctx.strokeStyle = stable ? '#34d399' : '#fb7185'; ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.moveTo(down[0].x, down[0].y); ctx.lineTo(down[1].x, down[1].y); ctx.lineTo(down[2].x, down[2].y); ctx.closePath(); ctx.fill(); ctx.stroke();
+              } else if (down.length === 2) {
+                const dist = Math.abs((down[1].y - down[0].y) * mx - (down[1].x - down[0].x) * my + down[1].x * down[0].y - down[1].y * down[0].x) / Math.hypot(down[1].y - down[0].y, down[1].x - down[0].x);
+                stable = dist < 18;
+                ctx.strokeStyle = stable ? '#34d399' : '#fb7185'; ctx.lineWidth = 2.5;
+                ctx.beginPath(); ctx.moveTo(down[0].x, down[0].y); ctx.lineTo(down[1].x, down[1].y); ctx.stroke();
+              }
+
+              ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh);
+              legs.forEach(lg => {
+                ctx.fillStyle = lg.onGround ? '#34d399' : '#475569';
+                ctx.beginPath(); ctx.arc(lg.x, lg.y, 8, 0, Math.PI * 2); ctx.fill();
+                ctx.fillStyle = '#e2e8f0'; ctx.font = '600 9px JetBrains Mono'; ctx.fillText(lg.name, lg.x - 6, lg.y - 12);
+              });
+              ctx.fillStyle = stable ? '#fbbf24' : '#fb7185'; ctx.beginPath(); ctx.arc(mx, my, 6, 0, Math.PI * 2); ctx.fill();
+
+              // Right: 4-Channel Phase Strip
+              const tx = w * 0.62, tw = w * 0.34;
+              ctx.fillStyle = '#94a3b8'; ctx.font = '600 10px JetBrains Mono'; ctx.fillText('GAIT PHASE TIMING', tx, 22);
+              legs.forEach((lg, i) => {
+                const y = 42 + i * 44;
+                ctx.fillStyle = '#94a3b8'; ctx.fillText(lg.name, tx, y + 12);
+                ctx.fillStyle = '#131b2b'; ctx.fillRect(tx + 24, y, tw - 28, 16);
+                const start = offsets[i], barW = tw - 28;
+                ctx.fillStyle = '#34d399';
+                if (start + duty <= 1) ctx.fillRect(tx + 24 + start * barW, y, duty * barW, 16);
+                else {
+                  ctx.fillRect(tx + 24 + start * barW, y, (1 - start) * barW, 16);
+                  ctx.fillRect(tx + 24, y, (start + duty - 1) * barW, 16);
+                }
+                const curX = tx + 24 + phase * barW;
+                ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(curX, y - 3); ctx.lineTo(curX, y + 19); ctx.stroke();
+              });
+
+              const stEl = document.getElementById('s4Stab');
+              stEl.textContent = stable ? 'BALANCED' : 'TIPPING RISK';
+              stEl.className = 'px-2.5 py-1 rounded-lg font-mono text-xs font-bold ' + (stable ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/30' : 'bg-rose-500/15 text-rose-300 border border-rose-400/30');
+            } else {
+              // 3D Isometric Body-Pose Wireframe
+              const roll = (+rIn.value) * Math.PI / 180, pitch = (+pIn.value) * Math.PI / 180, yaw = (+yIn.value) * Math.PI / 180, bh = +hIn.value;
+              document.getElementById('s4RollV').textContent = rIn.value + '°';
+              document.getElementById('s4PitchV').textContent = pIn.value + '°';
+              document.getElementById('s4YawV').textContent = yIn.value + '°';
+              document.getElementById('s4HeightV').textContent = bh + ' mm';
+              drawQuad3D(ctx, w, h, roll, pitch, yaw, bh);
+            }
+            activeAnimId = requestAnimationFrame(loop4);
+          }
+          loop4();
+        }
+      }
+
+      function drawQuad3D(ctx, w, h, roll, pitch, yaw, height) {
+        const cx = w * 0.5, cy = h * 0.58, sc = Math.min(w, h) / 260;
+        const proj = (x, y, z) => {
+          const ca = 0.65, sa = 0.76, cb = 0.42;
+          const rx = x * ca - y * sa, ry = x * sa + y * ca;
+          return { x: cx + rx * sc, y: cy - (z - ry * cb) * sc };
+        };
+        const rot = (x, y, z) => {
+          let y1 = y * Math.cos(roll) - z * Math.sin(roll), z1 = y * Math.sin(roll) + z * Math.cos(roll);
+          let x2 = x * Math.cos(pitch) + z1 * Math.sin(pitch), z2 = -x * Math.sin(pitch) + z1 * Math.cos(pitch);
+          let x3 = x2 * Math.cos(yaw) - y1 * Math.sin(yaw), y3 = x2 * Math.sin(yaw) + y1 * Math.cos(yaw);
+          return { x: x3, y: y3, z: z2 + height };
+        };
+        // Floor grid
+        ctx.strokeStyle = '#131c2e'; ctx.lineWidth = 1;
+        for (let i = -90; i <= 90; i += 30) {
+          const a = proj(i, -90, 0), b = proj(i, 90, 0), c = proj(-90, i, 0), d = proj(90, i, 0);
+          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y); ctx.stroke();
+        }
+        const hipsLocal = [{ x: 60, y: -42 }, { x: 60, y: 42 }, { x: -60, y: -42 }, { x: -60, y: 42 }];
+        const hips = hipsLocal.map(p => rot(p.x, p.y, 0));
+        const feet = hipsLocal.map(p => ({ x: p.x, y: p.y, z: 0 }));
+
+        // Legs with mid-knee
+        hips.forEach((hp, i) => {
+          const ft = feet[i];
+          const mid = { x: (hp.x + ft.x) / 2 - 14, y: (hp.y + ft.y) / 2, z: (hp.z + ft.z) / 2 + 6 };
+          const pH = proj(hp.x, hp.y, hp.z), pM = proj(mid.x, mid.y, mid.z), pF = proj(ft.x, ft.y, ft.z);
+          ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.moveTo(pH.x, pH.y); ctx.lineTo(pM.x, pM.y); ctx.stroke();
+          ctx.strokeStyle = '#34d399'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(pM.x, pM.y); ctx.lineTo(pF.x, pF.y); ctx.stroke();
+          ctx.fillStyle = '#fbbf24'; ctx.beginPath(); ctx.arc(pM.x, pM.y, 3.5, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#34d399'; ctx.beginPath(); ctx.arc(pF.x, pF.y, 4, 0, Math.PI * 2); ctx.fill();
+        });
+        // Chassis box
+        const p0 = proj(hips[0].x, hips[0].y, hips[0].z), p1 = proj(hips[1].x, hips[1].y, hips[1].z);
+        const p3 = proj(hips[3].x, hips[3].y, hips[3].z), p2 = proj(hips[2].x, hips[2].y, hips[2].z);
+        ctx.fillStyle = 'rgba(56,189,248,0.16)'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p3.x, p3.y); ctx.lineTo(p2.x, p2.y); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#94a3b8'; ctx.font = '600 10px JetBrains Mono'; ctx.fillText('3D BODY-POSE IK VISUALIZER', 12, 18);
+      }
+
+      /* =========================================================================
+         9. HARDWARE TOOLBOX MODAL (8 TABS + WEB SERIAL + POSE SEQ)
+      ========================================================================= */
+      let serialPort = null, serialWriter = null, demoTimer = null, poseAnimId = null;
+      const STATUS_CYCLE = ['Pending', 'Ordered', 'Arrived', 'Tested ✓'];
+
+      function updateUsbIndicators(connected) {
+        ['usbDotDesk', 'usbDotMob'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.className = 'w-2 h-2 rounded-full ' + (connected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500');
+        });
+        window.dispatchEvent(new CustomEvent('quadruped:usb-status', { detail: { connected: Boolean(connected) } }));
+      }
+
+      async function sendSerialLine(line) {
+        if (!serialWriter) return false;
+        try {
+          await serialWriter.write(new TextEncoder().encode(line + '\n'));
+          return true;
+        } catch (e) { return false; }
+      }
+
+      function openToolbox(tab) {
+        if (window.quadrupedStudioShell && typeof window.quadrupedStudioShell.navigateFromTool === 'function') {
+          window.quadrupedStudioShell.navigateFromTool(tab || 'bom');
+          return;
+        }
+        renderToolboxTab(tab || 'bom');
+      }
+      function closeToolbox() {
+        if (poseAnimId) { cancelAnimationFrame(poseAnimId); poseAnimId = null; }
+      }
+
+      function renderToolboxTab(tab) {
+        if (poseAnimId) { cancelAnimationFrame(poseAnimId); poseAnimId = null; }
+        document.querySelectorAll('[data-tool-tab]').forEach(b => b.classList.toggle('ui-btn-active', b.dataset.toolTab === tab));
+        const body = document.getElementById('toolboxBody');
+
+        if (tab === 'sandbox3d' || tab === 'selftest' || tab === 'editor' || tab === 'library') {
+          body.innerHTML = '';
+        } else if (tab === 'bom') {
+          body.innerHTML = `
+            <p class="text-xs text-lab-muted">Click any status pill to cycle: <strong>Pending → Ordered → Arrived → Tested ✓</strong> (saved automatically).</p>
+            <div class="overflow-x-auto rounded-xl border border-lab-border">
+              <table class="w-full text-left text-xs">
+                <thead class="bg-lab-inset border-b border-lab-border font-mono text-[10px] text-lab-muted uppercase">
+                  <tr><th class="px-3 py-2">Component</th><th class="px-3 py-2">Qty</th><th class="px-3 py-2">Stage</th><th class="px-3 py-2">Status</th></tr>
+                </thead>
+                <tbody class="divide-y divide-lab-borderSoft">
+                  ${state.bom.map((item, i) => {
+                    const cls = item.status === 'Tested ✓' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40' : item.status === 'Arrived' ? 'bg-sky-500/20 text-sky-300 border-sky-400/40' : item.status === 'Ordered' ? 'bg-amber-500/20 text-amber-300 border-amber-400/40' : 'bg-lab-inset text-lab-muted border-lab-border';
+                    return `<tr>
+                      <td class="px-3 py-2.5 text-lab-fg font-medium">${item.name}</td>
+                      <td class="px-3 py-2.5 font-mono text-lab-muted">${item.qty}</td>
+                      <td class="px-3 py-2.5 font-mono text-lab-accent">${item.stage}</td>
+                      <td class="px-3 py-2.5"><button type="button" data-bom-i="${i}" class="px-2.5 py-1 rounded-lg border font-mono text-[11px] ${cls}">${item.status}</button></td>
+                    </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>`;
+          body.querySelectorAll('[data-bom-i]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const item = state.bom[Number(btn.dataset.bomI)];
+              item.status = STATUS_CYCLE[(STATUS_CYCLE.indexOf(item.status) + 1) % STATUS_CYCLE.length];
+              saveState(); renderToolboxTab('bom');
+            });
+          });
+        } else if (tab === 'calib') {
+          const genHeader = () => `// Auto-generated by Quadruped Lab\n#pragma once\nstruct JointCalib { uint8_t ch; uint16_t minTick; uint16_t maxTick; float trimDeg; int8_t dir; };\nconst JointCalib CALIB[12] = {\n` +
+            state.calib.map(c => `  { ${c.ch}, ${c.min}, ${c.max}, ${c.trim}.0f, ${c.dir} }, // ${c.joint}`).join('\n') + `\n};\n`;
+          body.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-xs text-lab-muted">Adjust per-joint trim and +1/-1 mirror direction. Plug ESP32 USB in Tab 8 to move real servos live.</p>
+              <div class="flex flex-wrap gap-1.5">
+                <button type="button" id="zeroAllBtn" class="ui-btn px-3 py-1.5 font-mono text-xs text-lab-amber">Zero All 90° (USB)</button>
+                <button type="button" id="copyCalibBtn" class="ui-btn px-3 py-1.5 font-mono text-xs">Copy calibration.h</button>
+                <button type="button" id="dlCalibBtn" class="ui-btn-primary px-3 py-1.5 font-mono text-xs">Download calibration.h</button>
+              </div>
+            </div>
+            <div class="overflow-x-auto rounded-xl border border-lab-border">
+              <table class="w-full text-left text-xs font-mono">
+                <thead class="bg-lab-inset border-b border-lab-border text-[10px] text-lab-muted">
+                  <tr><th class="px-2.5 py-2">CH</th><th class="px-2.5 py-2">Joint</th><th class="px-2.5 py-2">Min/Max Ticks</th><th class="px-2.5 py-2">Trim (°)</th><th class="px-2.5 py-2">Dir</th><th class="px-2.5 py-2">USB</th></tr>
+                </thead>
+                <tbody class="divide-y divide-lab-borderSoft">
+                  ${state.calib.map((c, i) => `
+                    <tr>
+                      <td class="px-2.5 py-2 text-lab-accent">CH${c.ch}</td>
+                      <td class="px-2.5 py-2 text-white">${c.joint}</td>
+                      <td class="px-2.5 py-2">
+                        <input type="number" data-ci="${i}" data-f="min" value="${c.min}" class="w-16 bg-lab-inset border border-lab-border rounded px-1.5 py-0.5 text-xs" />
+                        <input type="number" data-ci="${i}" data-f="max" value="${c.max}" class="w-16 bg-lab-inset border border-lab-border rounded px-1.5 py-0.5 text-xs ml-1" />
+                      </td>
+                      <td class="px-2.5 py-2 flex items-center gap-2">
+                        <input type="range" data-ci="${i}" data-f="trim" min="-25" max="25" value="${c.trim}" class="w-24" />
+                        <span class="w-9 text-lab-emerald">${c.trim}°</span>
+                      </td>
+                      <td class="px-2.5 py-2"><button type="button" data-dir-i="${i}" class="ui-btn px-2 py-0.5 text-[11px]">${c.dir > 0 ? '+1' : '-1'}</button></td>
+                      <td class="px-2.5 py-2"><button type="button" data-send-i="${i}" class="ui-btn px-2 py-0.5 text-[10px]">Send 90°</button></td>
+                    </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>`;
+          body.querySelectorAll('input[data-ci]').forEach(inp => {
+            inp.addEventListener('input', () => {
+              const c = state.calib[Number(inp.dataset.ci)];
+              c[inp.dataset.f] = Number(inp.value);
+              saveState();
+              if (inp.dataset.f === 'trim') {
+                inp.nextElementSibling.textContent = c.trim + '°';
+                sendSerialLine(`S:${c.ch}:${90 + c.dir * c.trim}`);
+              }
+            });
+          });
+          body.querySelectorAll('[data-dir-i]').forEach(b => b.addEventListener('click', () => { const c = state.calib[Number(b.dataset.dirI)]; c.dir = -c.dir; saveState(); renderToolboxTab('calib'); }));
+          body.querySelectorAll('[data-send-i]').forEach(b => b.addEventListener('click', async () => {
+            const c = state.calib[Number(b.dataset.sendI)];
+            const ok = await sendSerialLine(`S:${c.ch}:${90 + c.dir * c.trim}`);
+            showToast(ok ? `Sent CH${c.ch} → ${90 + c.dir * c.trim}°` : 'Connect ESP32 in Tab 8 first (Demo/USB).');
+          }));
+          document.getElementById('zeroAllBtn').addEventListener('click', async () => {
+            let sent = false;
+            for (const c of state.calib) sent = await sendSerialLine(`S:${c.ch}:${90 + c.dir * c.trim}`) || sent;
+            showToast(sent ? 'Sent 90° zero to all 12 channels!' : 'Connect ESP32 in Tab 8 to move physical servos.');
+          });
+          document.getElementById('copyCalibBtn').addEventListener('click', () => copyText(genHeader(), 'calibration.h copied!'));
+          document.getElementById('dlCalibBtn').addEventListener('click', () => downloadFile('calibration.h', genHeader()));
+        } else if (tab === 'poses') {
+          const genPoses = () => `// Auto-generated poses.h\n#pragma once\nstruct BodyPose { const char* name; float height; float pitch; float roll; float yaw; uint16_t ms; };\nconst BodyPose POSES[${state.poses.length}] = {\n` +
+            state.poses.map(p => `  { "${p.name}", ${p.height}.0f, ${p.pitch}.0f, ${p.roll}.0f, ${p.yaw}.0f, ${p.ms} }`).join(',\n') + `\n};\n`;
+          body.innerHTML = `
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div class="lg:col-span-6 space-y-3">
+                <div class="h-56 w-full rounded-xl border border-lab-border overflow-hidden"><canvas id="poseCanvas" class="sim-canvas"></canvas></div>
+                <div class="flex flex-wrap gap-1.5">
+                  <button type="button" id="addPoseBtn" class="ui-btn px-3 py-1.5 font-mono text-xs">+ Add Keyframe</button>
+                  <button type="button" id="copyPosesBtn" class="ui-btn px-3 py-1.5 font-mono text-xs">Copy poses.h</button>
+                  <button type="button" id="dlPosesBtn" class="ui-btn-primary px-3 py-1.5 font-mono text-xs">Download poses.h</button>
+                </div>
+              </div>
+              <div class="lg:col-span-6 space-y-2 max-h-72 overflow-y-auto pr-1">
+                ${state.poses.map((p, i) => `
+                  <div class="p-3 rounded-xl bg-lab-inset border border-lab-border space-y-2 text-xs font-mono">
+                    <div class="flex items-center justify-between gap-2">
+                      <input type="text" data-pi="${i}" data-pf="name" value="${p.name}" class="bg-lab-surface border border-lab-border rounded px-2 py-1 text-white w-32" />
+                      <span class="text-lab-muted">${p.ms}ms</span>
+                      ${state.poses.length > 1 ? `<button type="button" data-del-p="${i}" class="text-lab-rose text-[11px]">Remove</button>` : ''}
+                    </div>
+                    <div class="grid grid-cols-4 gap-1.5 text-[10px]">
+                      <label>H<input type="number" data-pi="${i}" data-pf="height" value="${p.height}" class="w-full bg-lab-surface border border-lab-border rounded px-1 py-0.5 mt-0.5"/></label>
+                      <label>Pitch<input type="number" data-pi="${i}" data-pf="pitch" value="${p.pitch}" class="w-full bg-lab-surface border border-lab-border rounded px-1 py-0.5 mt-0.5"/></label>
+                      <label>Roll<input type="number" data-pi="${i}" data-pf="roll" value="${p.roll}" class="w-full bg-lab-surface border border-lab-border rounded px-1 py-0.5 mt-0.5"/></label>
+                      <label>Yaw<input type="number" data-pi="${i}" data-pf="yaw" value="${p.yaw}" class="w-full bg-lab-surface border border-lab-border rounded px-1 py-0.5 mt-0.5"/></label>
+                    </div>
+                  </div>`).join('')}
+              </div>
+            </div>`;
+          body.querySelectorAll('input[data-pi]').forEach(inp => inp.addEventListener('input', () => {
+            const p = state.poses[Number(inp.dataset.pi)];
+            p[inp.dataset.pf] = inp.dataset.pf === 'name' ? inp.value : Number(inp.value);
+            saveState();
+          }));
+          body.querySelectorAll('[data-del-p]').forEach(b => b.addEventListener('click', () => { state.poses.splice(Number(b.dataset.delP), 1); saveState(); renderToolboxTab('poses'); }));
+          document.getElementById('addPoseBtn').addEventListener('click', () => { state.poses.push({ name: 'Pose ' + (state.poses.length + 1), height: 90, pitch: 0, roll: 12, yaw: 0, ms: 600 }); saveState(); renderToolboxTab('poses'); });
+          document.getElementById('copyPosesBtn').addEventListener('click', () => copyText(genPoses(), 'poses.h copied!'));
+          document.getElementById('dlPosesBtn').addEventListener('click', () => downloadFile('poses.h', genPoses()));
+
+          const pCanvas = document.getElementById('poseCanvas');
+          let t0 = performance.now();
+          function loopPose(now) {
+            const g = syncHiDPICanvas(pCanvas);
+            if (!g) return;
+            const { ctx, w, h } = g;
+            ctx.fillStyle = '#070b11'; ctx.fillRect(0, 0, w, h);
+            const idx = Math.floor(((now - t0) / 1100)) % state.poses.length;
+            const next = (idx + 1) % state.poses.length;
+            const frac = ((now - t0) % 1100) / 1100;
+            const s = frac * frac * (3 - 2 * frac);
+            const a = state.poses[idx], b = state.poses[next];
+            const lerp = (u, v) => u + (v - u) * s;
+            drawQuad3D(ctx, w, h, lerp(a.roll, b.roll) * Math.PI / 180, lerp(a.pitch, b.pitch) * Math.PI / 180, lerp(a.yaw, b.yaw) * Math.PI / 180, lerp(a.height, b.height));
+            ctx.fillStyle = '#34d399'; ctx.font = '600 11px JetBrains Mono'; ctx.fillText(`Playing: ${a.name} → ${b.name}`, 12, h - 12);
+            poseAnimId = requestAnimationFrame(loopPose);
+          }
+          poseAnimId = requestAnimationFrame(loopPose);
+        } else if (tab === 'pinout') {
+          const activePin = PINOUT_NODES.find(p => p.id === selectedPinId) || PINOUT_NODES[0];
+          body.innerHTML = `
+            <div class="space-y-4">
+              <div class="rounded-xl bg-lab-inset border border-lab-border p-3">${renderPinoutSchematicSVG(activePin.id)}</div>
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div class="lg:col-span-7 rounded-xl bg-lab-inset border border-lab-border p-4 space-y-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-mono text-[10px] uppercase text-lab-muted">Select Pin / Wire to Highlight</span>
+                    <span class="font-mono text-[10px] text-lab-accent">Wire: ${activePin.wireColor}</span>
+                  </div>
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    ${PINOUT_NODES.map(p => `
+                      <button type="button" data-pin-id="${p.id}" class="pin-node-btn p-2 rounded-xl border text-left transition ${p.id === activePin.id ? 'bg-sky-500/15 border-sky-400 text-white' : 'bg-lab-surface border-lab-border text-lab-muted hover:border-lab-accent/50'}">
+                        <div class="font-mono text-[9px] uppercase" style="color:${p.color}">${p.board}</div>
+                        <div class="font-mono text-[11px] font-semibold text-lab-fg mt-0.5 truncate">${p.pin}</div>
+                      </button>`).join('')}
+                  </div>
+                  <div class="p-3.5 rounded-xl bg-lab-surface border border-lab-border space-y-2 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="font-mono font-bold text-sm text-white">${activePin.board} · ${activePin.pin}</span>
+                      <span class="px-2 py-0.5 rounded font-mono text-[10px] bg-lab-inset border border-lab-border" style="color:${activePin.color}">${activePin.volt}</span>
+                    </div>
+                    <p><strong class="text-lab-emerald">Connect To:</strong> <span class="text-lab-fg">${activePin.dest}</span></p>
+                    <p><strong class="text-lab-accent">Why:</strong> <span class="text-lab-muted">${activePin.why}</span></p>
+                    <p><strong class="text-lab-rose">Safety / Gotcha:</strong> <span class="text-lab-muted">${activePin.danger}</span></p>
+                  </div>
+                </div>
+                <div class="lg:col-span-5 rounded-xl bg-lab-inset border border-lab-border p-4 space-y-2.5 text-xs">
+                  <h3 class="font-mono text-[11px] font-semibold uppercase text-lab-rose">ESP32 GPIO Gotchas (Avoid These!)</h3>
+                  <ul class="space-y-2 text-lab-muted leading-relaxed">
+                    <li><strong class="text-lab-fg font-mono">GPIO6–GPIO11:</strong> Internal flash memory — using them crashes the ESP32 immediately.</li>
+                    <li><strong class="text-lab-fg font-mono">GPIO34–GPIO39:</strong> Input-only with NO internal pull-ups (great for battery voltage divider or pot).</li>
+                    <li><strong class="text-lab-fg font-mono">GPIO0, 2, 12:</strong> Boot strapping pins — pulling GPIO12 HIGH blocks flashing.</li>
+                    <li><strong class="text-lab-fg font-mono">Safe Extras:</strong> GPIO16, 17, 18, 19, 23, 25, 26, 27, 32, 33.</li>
+                  </ul>
+                </div>
+              </div>
+              <div class="overflow-x-auto rounded-xl border border-lab-border">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-lab-surface border-b border-lab-border font-mono text-[10px] text-lab-muted uppercase">
+                    <tr><th class="px-3 py-2">From Pin</th><th class="px-3 py-2">Connect To</th><th class="px-3 py-2">Why This Connection Exists</th></tr>
+                  </thead>
+                  <tbody class="divide-y divide-lab-borderSoft bg-lab-inset">
+                    ${PINOUT_NODES.map(p => `
+                      <tr data-pin-id="${p.id}" class="pin-node-btn cursor-pointer hover:bg-lab-surface/70 ${p.id === activePin.id ? 'bg-sky-500/10' : ''}">
+                        <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap" style="color:${p.color}">${p.board} ${p.pin}</td>
+                        <td class="px-3 py-2 text-lab-fg font-medium">${p.dest}</td>
+                        <td class="px-3 py-2 text-lab-muted">${p.why}</td>
+                      </tr>`).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`;
+          body.querySelectorAll('.pin-node-btn, .svg-pin-hit').forEach(el => el.addEventListener('click', () => { selectedPinId = el.dataset.pinId; renderToolboxTab('pinout'); }));
+        } else if (tab === 'tools') {
+          body.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-xs text-lab-muted">Visual bench guide to every tool you will use to wire, measure, and test your 12-DOF robot dog safely.</p>
+              <button type="button" id="toolsToPinout" class="ui-btn px-3 py-1 font-mono text-[11px] text-lab-accent">Open Pinout Schematic →</button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              ${TOOLS_VISUALS.map(t => `
+                <article class="rounded-xl bg-lab-inset border border-lab-border p-3.5 flex flex-col gap-2.5">
+                  ${t.svg}
+                  <div class="space-y-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <h3 class="text-sm font-semibold text-lab-fg">${t.name}</h3>
+                      <span class="font-mono text-[9px] px-1.5 py-0.5 rounded bg-lab-surface border border-lab-border text-lab-accent shrink-0">${t.stage}</span>
+                    </div>
+                    <p class="text-xs text-lab-muted leading-relaxed">${t.purpose}</p>
+                    <p class="text-[11px] text-lab-emerald/90 bg-emerald-500/10 border border-emerald-400/20 rounded-lg p-2 leading-relaxed"><strong>Bench Tip:</strong> ${t.tip}</p>
+                  </div>
+                </article>`).join('')}
+            </div>`;
+          document.getElementById('toolsToPinout').addEventListener('click', () => renderToolboxTab('pinout'));
+        } else if (tab === 'power3d') {
+          body.innerHTML = `
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div class="rounded-xl bg-lab-inset border border-lab-border p-4 space-y-3">
+                <h3 class="font-bold text-sm text-white">Battery Runtime &amp; Wire Gauge Calculator</h3>
+                <div class="grid grid-cols-2 gap-2.5 text-xs">
+                  <label class="space-y-1"><span class="font-mono text-[10px] text-lab-muted">Capacity (mAh)</span><input id="batMah" type="number" value="2500" class="w-full bg-lab-surface border border-lab-border rounded-lg px-2.5 py-1.5 font-mono" /></label>
+                  <label class="space-y-1"><span class="font-mono text-[10px] text-lab-muted">Avg Current (A)</span><input id="batAvg" type="number" step="0.2" value="2.8" class="w-full bg-lab-surface border border-lab-border rounded-lg px-2.5 py-1.5 font-mono" /></label>
+                  <label class="space-y-1"><span class="font-mono text-[10px] text-lab-muted">Peak Surge (A)</span><input id="batPeak" type="number" step="0.5" value="8.0" class="w-full bg-lab-surface border border-lab-border rounded-lg px-2.5 py-1.5 font-mono" /></label>
+                  <label class="space-y-1"><span class="font-mono text-[10px] text-lab-muted">Pack Voltage</span><input id="batV" type="number" step="0.1" value="7.4" class="w-full bg-lab-surface border border-lab-border rounded-lg px-2.5 py-1.5 font-mono" /></label>
+                </div>
+                <div id="batOut" class="p-3 rounded-xl bg-lab-surface border border-lab-border font-mono text-xs space-y-1 text-lab-emerald"></div>
+              </div>
+              <div class="rounded-xl bg-lab-inset border border-lab-border p-4 space-y-2.5 text-xs">
+                <h3 class="font-bold text-sm text-white">3D Printing &amp; Mechanical Fit Guide</h3>
+                <ul class="space-y-2 text-lab-muted leading-relaxed">
+                  <li><strong class="text-lab-fg">Walls &amp; Infill:</strong> 3–4 perimeters (1.6 mm walls) + 25–30% Gyroid infill in PLA+ or PETG. Walls give far more bending strength than infill.</li>
+                  <li><strong class="text-lab-fg">Print Orientation:</strong> Lay thigh/shin links flat on the bed so layer lines run lengthwise along the leg (prevents snapping under load).</li>
+                  <li><strong class="text-lab-fg">Bearing Press-Fit:</strong> Add +0.15 mm to +0.20 mm radial clearance for bearings; lightly warm plastic if tight.</li>
+                  <li><strong class="text-lab-fg">Hardware:</strong> M2×6–8 mm for MG90S servo horns; M3 nylon locknuts on leg pivots backed off 1/4 turn.</li>
+                </ul>
+              </div>
+            </div>`;
+          const recalc = () => {
+            const mah = +document.getElementById('batMah').value || 2500;
+            const avg = +document.getElementById('batAvg').value || 2.8;
+            const peak = +document.getElementById('batPeak').value || 8.0;
+            const mins = ((mah / 1000) * 0.8 / avg) * 60;
+            const minC = Math.ceil(peak / (mah / 1000));
+            const awg = peak > 12 ? '14 AWG Silicone' : peak > 6 ? '16–18 AWG Silicone' : '20 AWG Silicone';
+            document.getElementById('batOut').innerHTML = `
+              <div>Est. Runtime (80% usable): <strong class="text-white">${mins.toFixed(0)} minutes</strong></div>
+              <div>Minimum Battery C-Rating: <strong class="text-lab-accent">${minC}C+</strong></div>
+              <div>Recommended Power Wire: <strong class="text-lab-amber">${awg}</strong></div>`;
+          };
+          ['batMah', 'batAvg', 'batPeak', 'batV'].forEach(id => document.getElementById(id).addEventListener('input', recalc));
+          recalc();
+        } else if (tab === 'trouble') {
+          body.innerHTML = `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              ${TROUBLESHOOT_ITEMS.map(t => `
+                <div class="p-4 rounded-xl bg-lab-inset border border-lab-border space-y-1.5 text-xs">
+                  <h3 class="font-semibold text-sm text-white">${t.title}</h3>
+                  <p class="text-lab-rose"><strong>Likely Cause:</strong> ${t.cause}</p>
+                  <p class="text-lab-emerald"><strong>Fix:</strong> ${t.fix}</p>
+                </div>`).join('')}
+            </div>`;
+        } else if (tab === 'serial') {
+          body.innerHTML = `
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div class="rounded-xl bg-lab-inset border border-lab-border p-4 space-y-3">
+                <h3 class="font-bold text-sm text-white">Live ESP32 USB Connector (Web Serial · 115200)</h3>
+                <p class="text-xs text-lab-muted">Works in Chrome/Edge over USB. Send angle commands (<code>S:ch:deg</code>) directly to your ESP32 or test with Demo Mode.</p>
+                <div class="flex flex-wrap gap-2">
+                  <button type="button" id="usbConnBtn" class="ui-btn-primary px-3 py-1.5 font-mono text-xs">${serialPort ? 'Disconnect USB' : 'Connect ESP32 USB'}</button>
+                  <button type="button" id="usbDemoBtn" class="ui-btn px-3 py-1.5 font-mono text-xs">Demo Telemetry Stream</button>
+                </div>
+                <div id="usbLog" class="h-28 overflow-y-auto rounded-lg bg-lab-bg border border-lab-border p-2.5 font-mono text-[11px] text-lab-emerald">Ready. Click Connect ESP32 USB or Demo Stream.</div>
+                <div class="space-y-2 text-xs font-mono">
+                  ${[0, 1, 2].map(ch => `
+                    <label class="flex items-center gap-2">
+                      <span class="w-10 text-lab-accent">CH${ch}</span>
+                      <input type="range" data-usb-ch="${ch}" min="20" max="160" value="90" class="flex-1" />
+                      <span class="w-9 text-right">90°</span>
+                    </label>`).join('')}
+                </div>
+              </div>
+              <div class="rounded-xl bg-lab-inset border border-lab-border p-4 space-y-3">
+                <h3 class="font-bold text-sm text-white">Progress, Notes &amp; Calibration Backup</h3>
+                <p class="text-xs text-lab-muted">Export all checkboxes, Lab Notebook entries, BOM status, calibration ticks, and poses as JSON.</p>
+                <div class="flex flex-wrap gap-2">
+                  <button type="button" id="expJsonBtn" class="ui-btn-primary px-3 py-1.5 font-mono text-xs">Export Backup .json</button>
+                  <label class="ui-btn px-3 py-1.5 font-mono text-xs cursor-pointer">Import .json<input id="impJsonIn" type="file" accept=".json" class="hidden" /></label>
+                </div>
+              </div>
+            </div>`;
+          const logEl = document.getElementById('usbLog');
+          const addLog = txt => { logEl.innerHTML += `<div>${txt}</div>`; logEl.scrollTop = logEl.scrollHeight; };
+
+          document.getElementById('usbConnBtn').addEventListener('click', async () => {
+            if (!('serial' in navigator)) { showToast('Web Serial requires Chrome/Edge on desktop.'); return; }
+            try {
+              if (serialPort) {
+                if (serialReader) { try { await serialReader.cancel(); serialReader.releaseLock(); } catch {} serialReader = null; }
+                if (serialWriter) { try { serialWriter.releaseLock(); } catch {} serialWriter = null; }
+                await serialPort.close(); serialPort = null;
+                updateUsbIndicators(false); renderToolboxTab('serial'); return;
+              }
+              serialPort = await navigator.serial.requestPort();
+              await serialPort.open({ baudRate: 115200 });
+              serialWriter = serialPort.writable.getWriter();
+              startSerialReadLoop(serialPort);
+              updateUsbIndicators(true);
+              addLog('✓ Connected at 115200 baud.');
+              renderToolboxTab('serial');
+            } catch (e) { showToast('USB connection cancelled.'); }
+          });
+
+          document.getElementById('usbDemoBtn').addEventListener('click', () => {
+            if (demoTimer) { clearInterval(demoTimer); demoTimer = null; addLog('Demo stopped.'); return; }
+            addLog('Streaming simulated MPU6050 telemetry...');
+            demoTimer = setInterval(() => {
+              const t = Date.now();
+              const p = (Math.sin(t / 600) * 6 + Math.sin(t / 190) * 1.4).toFixed(1);
+              const r = (Math.cos(t / 800) * 4 + Math.cos(t / 230) * 1.1).toFixed(1);
+              const pid = (Number(p) * 1.45 - Number(r) * 0.55).toFixed(1);
+              const line = `IMU pitch=${p}° roll=${r}° pid=${pid} loop=100Hz`;
+              const logElNow = document.getElementById('usbLog');
+              if (logElNow) {
+                const div = document.createElement('div');
+                div.textContent = line;
+                logElNow.appendChild(div);
+                if (logElNow.children.length > 120) logElNow.removeChild(logElNow.firstChild);
+                logElNow.scrollTop = logElNow.scrollHeight;
+              }
+              window.dispatchEvent(new CustomEvent('quadruped:telemetry-line', {
+                detail: { line, pitch: Number(p), roll: Number(r), pid: Number(pid), source: 'demo' }
+              }));
+            }, 120);
+          });
+
+          body.querySelectorAll('[data-usb-ch]').forEach(sl => {
+            sl.addEventListener('input', async () => {
+              sl.nextElementSibling.textContent = sl.value + '°';
+              const ok = await sendSerialLine(`S:${sl.dataset.usbCh}:${sl.value}`);
+              if (ok) addLog(`TX → S:${sl.dataset.usbCh}:${sl.value}`);
+            });
+          });
+
+          document.getElementById('expJsonBtn').addEventListener('click', () => downloadFile('quadruped_lab_backup.json', JSON.stringify(state, null, 2)));
+          document.getElementById('impJsonIn').addEventListener('change', e => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              try {
+                state = JSON.parse(reader.result);
+                saveState();
+                switchStage(state.stage || 1, true);
+                showToast('Backup restored!');
+                closeToolbox();
+              } catch (err) { showToast('Invalid JSON backup file.'); }
+            };
+            reader.readAsText(file);
+          });
+        }
+
+        window.dispatchEvent(new CustomEvent('quadruped:toolbox-tab', {
+          detail: {
+            tab,
+            body,
+            state,
+            selectedPinId,
+            PINOUT_NODES,
+            renderPinoutSchematicSVG,
+            sendSerialLine,
+            showToast,
+            downloadFile,
+            openToolbox,
+            renderToolboxTab,
+            isUsbConnected: () => Boolean(serialPort)
+          }
+        }));
+      }
+
+      /* =========================================================================
+         10. CTRL+K SEARCH & FORMULA PALETTE + MOBILE MENU
+      ========================================================================= */
+      function openSearch() {
+        document.getElementById('searchModal').classList.remove('hidden');
+        const inp = document.getElementById('searchInput');
+        inp.value = '';
+        renderSearch('');
+        setTimeout(() => inp.focus(), 30);
+        closeMobileMenu();
+      }
+      function closeSearch() { document.getElementById('searchModal').classList.add('hidden'); }
+
+      function renderSearch(q) {
+        const query = q.trim().toLowerCase();
+        const box = document.getElementById('searchResults');
+        if (!query) {
+          box.innerHTML = `
+            <div class="font-mono text-[10px] uppercase text-lab-muted px-1 pb-1">Quick Formula Cheat Sheet</div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              ${FORMULA_SHEET.map(f => `<div class="p-2.5 rounded-xl bg-lab-inset border border-lab-border"><div class="text-xs font-semibold text-white">${f.name}</div><div class="font-mono text-[11px] text-lab-accent mt-0.5">${f.eq}</div></div>`).join('')}
+            </div>`;
+          return;
+        }
+        const hits = [];
+        STAGES.forEach(st => st.lessons.forEach(l => {
+          if ((l.title + ' ' + l.summary + ' ' + l.body + ' ' + l.formula).toLowerCase().includes(query)) {
+            hits.push({ label: `Stage ${st.num} · ${l.title}`, sub: l.summary, act: () => { if (window.quadrupedStudioShell) window.quadrupedStudioShell.setWorkspace('learn'); switchStage(st.num, true); closeSearch(); setTimeout(() => { const el = document.getElementById('lesson-' + l.id); if (el) { el.querySelector('.lesson-body').classList.remove('hidden'); el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, 80); } });
+          }
+        }));
+        PINOUT_NODES.forEach(p => {
+          if ((p.board + ' ' + p.pin + ' ' + p.dest + ' ' + p.why).toLowerCase().includes(query)) {
+            hits.push({ label: `Pinout · ${p.board} ${p.pin}`, sub: p.dest, act: () => { selectedPinId = p.id; closeSearch(); openToolbox('pinout'); } });
+          }
+        });
+        TROUBLESHOOT_ITEMS.forEach(t => {
+          if ((t.title + ' ' + t.cause + ' ' + t.fix).toLowerCase().includes(query)) {
+            hits.push({ label: `Troubleshoot · ${t.title}`, sub: t.fix, act: () => { closeSearch(); openToolbox('trouble'); } });
+          }
+        });
+        box.innerHTML = hits.length ? hits.map((h, i) => `
+          <button type="button" data-hit="${i}" class="w-full text-left p-3 rounded-xl bg-lab-inset border border-lab-border hover:border-lab-accent transition">
+            <div class="text-xs font-semibold text-white">${h.label}</div>
+            <div class="text-[11px] text-lab-muted mt-0.5">${h.sub}</div>
+          </button>`).join('') : `<p class="text-xs text-lab-muted p-4 text-center">No matches for "${query}".</p>`;
+        box.querySelectorAll('[data-hit]').forEach(b => b.addEventListener('click', () => hits[Number(b.dataset.hit)].act()));
+      }
+
+      function toggleMobileMenu() {}
+      function closeMobileMenu() {}
+
+      /* =========================================================================
+         11. BOOTSTRAP
+      ========================================================================= */
+      document.addEventListener('DOMContentLoaded', () => {
+        const osd = document.getElementById('openSearchDesk');
+        if (osd) osd.addEventListener('click', openSearch);
+        document.getElementById('closeSearchBtn').addEventListener('click', closeSearch);
+        document.getElementById('searchInput').addEventListener('input', e => renderSearch(e.target.value));
+        document.getElementById('searchModal').addEventListener('click', e => { if (e.target.id === 'searchModal') closeSearch(); });
+
+        document.querySelectorAll('[data-open-tool]').forEach(b => b.addEventListener('click', () => openToolbox(b.dataset.openTool)));
+
+        window.addEventListener('keydown', e => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }
+          if (e.key === 'Escape') { closeSearch(); closeToolbox(); }
+        });
+
+        window.addEventListener('hashchange', () => {
+          const m = location.hash.match(/^#stage-([1-4])$/);
+          if (m) switchStage(Number(m[1]), false);
+        });
+
+        window.quadrupedAppBridge = {
+          sendSerialLine,
+          showToast,
+          downloadFile,
+          openToolbox,
+          renderToolboxTab,
+          closeToolbox,
+          cleanupLabs,
+          initStageLab,
+          switchStage,
+          openSearch,
+          getStages: () => STAGES,
+          saveState,
+          getState: () => state,
+          getActiveStageBuild: () => {
+            const found = STAGES.find(s => s.num === state.stage);
+            return found ? found.build : STAGES[0].build;
+          },
+          isUsbConnected: () => Boolean(serialPort)
+        };
+
+        const hashMatch = location.hash.match(/^#stage-([1-4])$/);
+        switchStage(hashMatch ? Number(hashMatch[1]) : (state.stage || 1), false);
+      });
+    })();
+  </script>
+  <script src="./vendor/stl-viewer.js"></script>
+  <script src="./vendor/sandbox3d.js"></script>
+  <script src="./vendor/code-editor.js"></script>
+  <script src="./desktop-shell.js"></script>
+  <script src="./studio-shell.js"></script>
+  <script src="./bench-upgrades.js"></script>
+</body>
+</html>

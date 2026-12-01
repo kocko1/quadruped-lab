@@ -1,0 +1,63 @@
+# Quadruped Lab
+
+Desktop robotics workbench for designing, wiring, programming, calibrating, and simulating a 12-DOF ESP32 quadruped robot.
+
+## Features
+
+- **3D Studio (Three.js)**
+  - **Frame & Leg Builder**: Adjust chassis dimensions, deck spacing, PLA+/PETG/Carbon Fiber mass, thigh/shin lengths (`L1`/`L2`), knee geometry (dog vs. insect), and servo class (`MG90S`, `MG996R`, `DS3218`), and export `robot_config.h`.
+  - **Component Layout & CoG**: Place and swap all 8 onboard electronics modules across top, bottom, and under-belly slots with real-time Center of Gravity tracking, support polygon margin checks, preset layouts, and hover component descriptions.
+  - **3D Pin-to-Pin Wiring**: Route deck-hugging wires across pins, toggle UBEC `5V`/`6V`/`7.4V` jumpers, filter rails by power or I2C/logic, and catch brownouts, over-voltage, missing ground, reversed capacitor, or swapped SDA/SCL before powering real hardware.
+  - **Walk Test & Terrain Obstacles**: Test `Stand`, `Creep`, and `Trot` gaits across 7 terrain profiles (`Flat`, `Ramp`, `Step / Curb`, `Stairs`, `Bumpy`, `Side-Slope`, `Rocky Blocks`) with foot-lift clearance detection and IMU leveling, plus USB/Wi-Fi Digital Twin telemetry sync.
+- **Hardware Bench**: Interactive SVG pinout schematic, tool visual guide, BOM tracker, battery runtime & AWG calculator, Three.js STL model inspector, and fault troubleshooting matrix.
+- **Motion & Calibration**: Per-joint trim calibration (`calib.h` export), 12-servo self-test wizard, and multi-step pose sequencer (`poses.h` export).
+- **Firmware & Live Telemetry**: Built-in CodeMirror 6 C++ editor, ESP32 USB serial monitor, live telemetry plotter/CSV export, gamepad/keyboard Wi-Fi drive, and `arduino-cli` USB + Wi-Fi OTA flashing.
+- **4-Stage Robotics Curriculum**: Interactive lessons, inline schematics, HTML5 canvas simulations, knowledge checks, lab notebook, and embedded video/doc viewer.
+
+## Requirements
+
+- **Node.js** 20+ and **npm**
+- Optional: [`arduino-cli`](https://arduino.github.io/arduino-cli/) in `PATH` with the `esp32:esp32` core installed for direct USB or Wi-Fi OTA firmware uploads
+
+## Getting Started
+
+```bash
+npm install
+npm run dev
+```
+
+### Build Scripts
+
+```bash
+npm run build        # Build fonts, Three.js/CodeMirror bundles, Tailwind CSS, and app icons
+npm run package:win  # Build Windows installer and portable executable in dist/
+npm run package:mac  # Build macOS DMG in dist/
+npm run package:linux # Build Linux AppImage in dist/
+```
+
+## Project Structure
+
+```text
+├── scripts/
+│   ├── copy-fonts.js         # Copies local Inter & JetBrains Mono webfont files
+│   └── generate-icons.js     # Generates app SVG/PNG/ICO assets
+├── src/
+│   ├── main/
+│   │   ├── main.js           # Electron main process, WebSerial, USB/OTA flashing, popouts
+│   │   └── preload.js        # Context-isolated IPC bridge
+│   └── renderer/
+│       ├── index.html        # Application UI and curriculum workspace
+│       ├── studio-shell.js   # Multi-workspace desktop shell
+│       ├── desktop-shell.js  # In-app link/video viewer & WebSerial bridge
+│       ├── bench-upgrades.js # Calibration, self-test, OTA, plotter & pose UI
+│       ├── sandbox3d-entry.js# Three.js 3D quadruped builder, wiring & walk simulator
+│       ├── stl-viewer-entry.js
+│       ├── code-editor-entry.js
+│       └── input.css
+├── package.json
+└── tailwind.config.js
+```
+
+## License
+
+[MIT](LICENSE)

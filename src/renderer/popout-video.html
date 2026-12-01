@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quadruped Video — Bench Pop-Out</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    body { background: #090d14; color: #e2e8f0; margin: 0; overflow: hidden; }
+    .drag-region { -webkit-app-region: drag; }
+    .no-drag { -webkit-app-region: no-drag; }
+  </style>
+</head>
+<body class="h-screen flex flex-col bg-lab-bg text-lab-fg">
+  <header class="drag-region h-8 px-3 bg-lab-surface border-b border-lab-border flex items-center justify-between gap-2 shrink-0 select-none">
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="w-2 h-2 rounded-full bg-lab-rose shrink-0"></span>
+      <span id="popTitle" class="text-[11px] font-semibold text-white truncate">Quadruped Video</span>
+    </div>
+    <div class="no-drag flex items-center gap-1.5 mr-28 sm:mr-32">
+      <button type="button" id="pinTopBtn" class="px-2 py-0.5 rounded border border-sky-400/60 bg-sky-500/20 text-[10px] font-mono text-sky-300">Pinned On Top</button>
+      <button type="button" id="reloadBtn" class="px-2 py-0.5 rounded border border-lab-border bg-lab-inset text-[10px] font-mono text-lab-fg">↻</button>
+    </div>
+  </header>
+  <main class="flex-1 min-h-0 bg-black">
+    <webview id="popWebview" class="lab-webview" partition="persist:quadruped-web" allowfullscreen allowpopups></webview>
+  </main>
+  <script>
+    (async function () {
+      const params = new URLSearchParams(location.search);
+      const url = params.get('url') || '';
+      const title = params.get('title') || 'Quadruped Video';
+      document.getElementById('popTitle').textContent = title;
+      const wv = document.getElementById('popWebview');
+      if (window.quadrupedDesktop && typeof window.quadrupedDesktop.getWebviewUserAgent === 'function') {
+        const ua = await window.quadrupedDesktop.getWebviewUserAgent();
+        if (ua) wv.setAttribute('useragent', ua);
+      }
+      if (url) wv.src = url;
+
+      let onTop = true;
+      const pinBtn = document.getElementById('pinTopBtn');
+      pinBtn.addEventListener('click', async () => {
+        onTop = !onTop;
+        if (window.quadrupedDesktop) {
+          onTop = await window.quadrupedDesktop.setAlwaysOnTop(onTop);
+        }
+        pinBtn.textContent = onTop ? 'Pinned On Top' : 'Pin On Top';
+        pinBtn.className = onTop
+          ? 'px-2 py-0.5 rounded border border-sky-400/60 bg-sky-500/20 text-[10px] font-mono text-sky-300'
+          : 'px-2 py-0.5 rounded border border-lab-border bg-lab-inset text-[10px] font-mono text-lab-muted';
+      });
+      document.getElementById('reloadBtn').addEventListener('click', () => {
+        try { wv.reload(); } catch {}
+      });
+    })();
+  </script>
+</body>
+</html>

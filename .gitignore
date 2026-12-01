@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/icons/
+src/renderer/vendor/
+src/renderer/fonts/
+src/renderer/styles.css
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.local

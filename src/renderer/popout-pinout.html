@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pinout Schematic — Bench Pop-Out</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    body { background: #090d14; color: #e2e8f0; margin: 0; }
+    .drag-region { -webkit-app-region: drag; }
+    .no-drag { -webkit-app-region: no-drag; }
+  </style>
+</head>
+<body class="h-screen flex flex-col bg-lab-bg text-lab-fg">
+  <header class="drag-region h-8 px-3 bg-lab-surface border-b border-lab-border flex items-center justify-between gap-2 shrink-0 select-none">
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="w-2 h-2 rounded-full bg-lab-accent shrink-0"></span>
+      <span class="text-[11px] font-semibold text-white truncate">Pinout Schematic — Bench Reference</span>
+    </div>
+    <div class="no-drag flex items-center gap-1.5 mr-28 sm:mr-32">
+      <button type="button" id="pinTopBtn" class="px-2 py-0.5 rounded border border-sky-400/60 bg-sky-500/20 text-[10px] font-mono text-sky-300">Pinned On Top</button>
+    </div>
+  </header>
+  <main class="flex-1 overflow-y-auto p-4 space-y-3">
+    <div id="svgSlot" class="rounded-xl bg-lab-inset border border-lab-border p-3"></div>
+    <div id="pinDetail" class="rounded-xl bg-lab-surface border border-lab-border p-3 text-xs space-y-1.5"></div>
+    <div id="pinTable" class="overflow-x-auto rounded-xl border border-lab-border"></div>
+  </main>
+  <script>
+    (function () {
+      let onTop = true;
+      const pinBtn = document.getElementById('pinTopBtn');
+      pinBtn.addEventListener('click', async () => {
+        onTop = !onTop;
+        if (window.quadrupedDesktop) {
+          onTop = await window.quadrupedDesktop.setAlwaysOnTop(onTop);
+        }
+        pinBtn.textContent = onTop ? 'Pinned On Top' : 'Pin On Top';
+        pinBtn.className = onTop
+          ? 'px-2 py-0.5 rounded border border-sky-400/60 bg-sky-500/20 text-[10px] font-mono text-sky-300'
+          : 'px-2 py-0.5 rounded border border-lab-border bg-lab-inset text-[10px] font-mono text-lab-muted';
+      });
+
+      function renderPayload(data) {
+        if (!data) return;
+        document.getElementById('svgSlot').innerHTML = data.svgHtml || '';
+        const p = data.activePin;
+        if (p) {
+          document.getElementById('pinDetail').innerHTML = `
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono font-bold text-white">${p.board} · ${p.pin}</span>
+              <span class="font-mono text-[10px] px-2 py-0.5 rounded bg-lab-inset border border-lab-border" style="color:${p.color}">${p.volt}</span>
+            </div>
+            <div><strong class="text-lab-emerald">Connect To:</strong> ${p.dest}</div>
+            <div class="text-lab-muted"><strong class="text-lab-rose">Safety:</strong> ${p.danger}</div>
+          `;
+        }
+        if (Array.isArray(data.nodes)) {
+          document.getElementById('pinTable').innerHTML = `
+            <table class="w-full text-left text-[11px]">
+              <thead class="bg-lab-surface border-b border-lab-border font-mono text-[10px] text-lab-muted uppercase">
+                <tr><th class="px-2.5 py-1.5">Pin</th><th class="px-2.5 py-1.5">Connect To</th><th class="px-2.5 py-1.5">Wire</th></tr>
+              </thead>
+              <tbody class="divide-y divide-lab-borderSoft bg-lab-inset">
+                ${data.nodes.map(n => `
+                  <tr>
+                    <td class="px-2.5 py-1.5 font-mono font-semibold" style="color:${n.color}">${n.board} ${n.pin}</td>
+                    <td class="px-2.5 py-1.5 text-lab-fg">${n.dest}</td>
+                    <td class="px-2.5 py-1.5 font-mono text-lab-muted">${n.wireColor}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>`;
+        }
+      }
+
+      if (window.quadrupedDesktop && typeof window.quadrupedDesktop.onPopoutPinoutData === 'function') {
+        window.quadrupedDesktop.onPopoutPinoutData(renderPayload);
+      }
+    })();
+  </script>
+</body>
+</html>
