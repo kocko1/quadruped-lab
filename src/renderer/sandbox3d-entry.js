@@ -389,15 +389,26 @@ export function mountSandbox3D(hostEl, opts = {}) {
   const camera = new THREE.PerspectiveCamera(42, vw / vh, 1, 3000);
   camera.position.set(190, 165, 220);
 
+  const initialDprCap = (window.quadrupedStudioShell && typeof window.quadrupedStudioShell.getSettings === 'function')
+    ? (window.quadrupedStudioShell.getSettings().renderDpr || 2)
+    : 2;
+
   let renderer = null;
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, initialDprCap));
     renderer.setSize(vw, vh);
     viewportEl.appendChild(renderer.domElement);
   } catch (err) {
     viewportEl.innerHTML = `<div class="p-4 text-xs font-mono text-lab-rose">WebGL failed: ${err.message}</div>`;
   }
+
+  function onSettingsChangedFor3D(e) {
+    if (!renderer || !e.detail) return;
+    const cap = Number(e.detail.renderDpr) || 2;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+  }
+  window.addEventListener('quadruped:settings-changed', onSettingsChangedFor3D);
 
   const controls = renderer ? new OrbitControls(camera, renderer.domElement) : null;
   if (controls) {
@@ -2725,6 +2736,7 @@ export function mountSandbox3D(hostEl, opts = {}) {
       if (rafId) cancelAnimationFrame(rafId);
       if (twinSimTimer) clearInterval(twinSimTimer);
       window.removeEventListener('quadruped:telemetry-line', onTelemetryForTwin);
+      window.removeEventListener('quadruped:settings-changed', onSettingsChangedFor3D);
       resizeObserver.disconnect();
       Object.values(silkscreenCache).forEach(mat => {
         if (mat && mat.map) mat.map.dispose();

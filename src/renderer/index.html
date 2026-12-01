@@ -139,7 +139,11 @@
         <span class="text-[9px] font-medium tracking-tight">Library</span>
       </button>
 
-      <div class="mt-auto flex flex-col items-center gap-1.5 pb-1">
+      <div class="mt-auto flex flex-col items-center gap-1.5 pb-1 w-full">
+        <button type="button" data-workspace="settings" title="Settings (Window Scaling, Display &amp; Hardware Defaults)" class="activity-btn w-full py-2 flex flex-col items-center gap-1 text-lab-muted hover:text-white">
+          <svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+          <span class="text-[9px] font-medium tracking-tight">Settings</span>
+        </button>
         <button type="button" id="railToggleSidebarBtn" title="Toggle Context Sidebar" class="w-9 h-8 rounded-lg bg-[#121926] border border-lab-border hover:border-sky-400/50 text-[10px] font-mono text-lab-muted hover:text-white flex items-center justify-center">
           [|]
         </button>
@@ -2131,6 +2135,8 @@
             poseAnimId = requestAnimationFrame(loopPose);
           }
           poseAnimId = requestAnimationFrame(loopPose);
+        } else if (tab === 'wokwi') {
+          body.innerHTML = '<div id="wokwiBenchHost"></div>';
         } else if (tab === 'pinout') {
           const activePin = PINOUT_NODES.find(p => p.id === selectedPinId) || PINOUT_NODES[0];
           body.innerHTML = `
@@ -2473,6 +2479,7 @@
   </script>
   <script src="./vendor/stl-viewer.js"></script>
   <script src="./vendor/sandbox3d.js"></script>
+  <script src="./vendor/wokwi-bench.js"></script>
   <script src="./vendor/code-editor.js"></script>
   <script src="./desktop-shell.js"></script>
   <script src="./studio-shell.js"></script>

@@ -14,6 +14,7 @@
       label: 'Hardware',
       sidebarTitle: 'Bench & Parts',
       tabs: [
+        { id: 'wokwi', label: 'Wokwi Wiring Bench' },
         { id: 'pinout', label: 'Pinout Schematic' },
         { id: 'tools', label: 'Visual Tools' },
         { id: 'bom', label: 'Parts BOM' },
@@ -46,6 +47,16 @@
         { id: 'videos', label: 'YouTube Tutorials' },
         { id: 'guides', label: 'Guides & Code' }
       ]
+    },
+    settings: {
+      label: 'Settings',
+      sidebarTitle: 'Preferences',
+      tabs: [
+        { id: 'display', label: 'Display & Scaling' },
+        { id: 'hardware_cfg', label: 'Hardware & Firmware' },
+        { id: 'shortcuts', label: 'Keyboard Shortcuts' },
+        { id: 'data', label: 'Data & Reset' }
+      ]
     }
   };
 
@@ -56,12 +67,41 @@
     walk: 'Mode D: Live 3D Walk Test'
   };
 
+  const SETTINGS_KEY = 'quadruped_lab_settings_v1';
+  const DEFAULT_SETTINGS = {
+    autoScaleWindow: true,
+    uiScalePct: 100,
+    fluidLayout: true,
+    sidebarWidthPx: 230,
+    autoCollapseSidebar: true,
+    renderDpr: 2,
+    defaultBaud: 115200
+  };
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return { ...DEFAULT_SETTINGS };
+      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    } catch (_) {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  let settings = loadSettings();
+  function saveSettings() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch (_) {}
+  }
+
   let currentWorkspace = 'learn';
   let currentSubTab = {
-    hardware: 'pinout',
+    hardware: 'wokwi',
     motion: 'calib',
     firmware: 'editor',
-    library: 'all'
+    library: 'all',
+    settings: 'display'
   };
   let current3dMode = 'frame';
   let sidebarCollapsed = window.innerWidth < 1024;
@@ -115,9 +155,74 @@
     }
   }
 
+  function applyResponsiveScale() {
+    const curZoom = (desktop && typeof desktop.getZoomFactor === 'function')
+      ? (desktop.getZoomFactor() || 1)
+      : 1;
+    const physicalW = window.innerWidth * curZoom;
+    let nextZoom = (Number(settings.uiScalePct) || 100) / 100;
+    if (settings.autoScaleWindow) {
+      const autoFactor = Math.max(0.78, Math.min(1.22, physicalW / 1380));
+      nextZoom = autoFactor * nextZoom;
+    }
+    nextZoom = Math.max(0.7, Math.min(1.45, Math.round(nextZoom * 100) / 100));
+
+    if (desktop && typeof desktop.setZoomFactor === 'function') {
+      if (Math.abs(nextZoom - curZoom) > 0.015) {
+        desktop.setZoomFactor(nextZoom);
+      }
+    } else {
+      document.documentElement.style.fontSize = `${Math.round(nextZoom * 16)}px`;
+    }
+    return nextZoom;
+  }
+
+  function applySettings() {
+    applyResponsiveScale();
+
+    if (contextSidebar) {
+      contextSidebar.style.width = `${Math.max(180, Math.min(320, Number(settings.sidebarWidthPx) || 230))}px`;
+    }
+
+    const tbBody = document.getElementById('toolboxBody');
+    if (tbBody) {
+      tbBody.classList.toggle('max-w-none', Boolean(settings.fluidLayout));
+      tbBody.classList.toggle('w-full', Boolean(settings.fluidLayout));
+      tbBody.classList.toggle('max-w-6xl', !settings.fluidLayout);
+      tbBody.classList.toggle('mx-auto', !settings.fluidLayout);
+    }
+
+    const stMount = document.getElementById('stageMount');
+    if (stMount) {
+      stMount.classList.toggle('max-w-none', Boolean(settings.fluidLayout));
+      stMount.classList.toggle('w-full', Boolean(settings.fluidLayout));
+      stMount.classList.toggle('max-w-5xl', !settings.fluidLayout);
+      stMount.classList.toggle('mx-auto', !settings.fluidLayout);
+    }
+
+    window.dispatchEvent(new CustomEvent('quadruped:settings-changed', { detail: { ...settings } }));
+    triggerResizeSync();
+  }
+
+  function updateSettings(patch) {
+    settings = { ...settings, ...(patch || {}) };
+    saveSettings();
+    applySettings();
+    return { ...settings };
+  }
+
+  function resetSettings() {
+    settings = { ...DEFAULT_SETTINGS };
+    saveSettings();
+    applySettings();
+    if (currentWorkspace === 'settings') renderSettingsView(currentSubTab.settings);
+    return { ...settings };
+  }
+
   function applySidebarState() {
     if (!contextSidebar) return;
     contextSidebar.classList.toggle('hidden', sidebarCollapsed);
+    contextSidebar.style.width = `${Math.max(180, Math.min(320, Number(settings.sidebarWidthPx) || 230))}px`;
     triggerResizeSync();
   }
 
@@ -243,6 +348,260 @@
     });
   }
 
+  function renderSettingsView(subTab) {
+    const body = document.getElementById('toolboxBody');
+    const bridge = window.quadrupedAppBridge;
+    const curZoomPct = Math.round(((desktop && desktop.getZoomFactor) ? desktop.getZoomFactor() : 1) * 100);
+
+    if (subTab === 'hardware_cfg') {
+      body.innerHTML = `
+        <div class="space-y-4">
+          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-1">
+            <h2 class="font-bold text-base text-white">Hardware &amp; Firmware Defaults</h2>
+            <p class="text-xs text-lab-muted">Configure default serial baud rate, Arduino project sync directory, and toolchain checks.</p>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-3">
+              <div class="font-mono text-[11px] uppercase text-lab-accent font-semibold">Serial Communication</div>
+              <label class="block space-y-1.5">
+                <span class="text-xs text-lab-muted">Default Serial Baud Rate</span>
+                <select id="setDefaultBaud" class="w-full bg-[#121926] border border-lab-border rounded-lg px-3 py-2 font-mono text-xs text-white">
+                  ${[9600, 57600, 115200, 230400, 460800, 921600].map(b => `
+                    <option value="${b}" ${Number(settings.defaultBaud) === b ? 'selected' : ''}>${b} baud</option>
+                  `).join('')}
+                </select>
+              </label>
+            </div>
+            <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-3">
+              <div class="font-mono text-[11px] uppercase text-lab-accent font-semibold">Toolchain &amp; Project Folder</div>
+              <div class="text-xs text-lab-muted">Current Folder: <strong id="setFolderName" class="text-white font-mono">Checking...</strong></div>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" id="setPickFolderBtn" class="ui-btn px-3 py-1.5 font-mono text-xs">Link Project Folder</button>
+                <button type="button" id="setCheckCliBtn" class="ui-btn-primary px-3 py-1.5 font-mono text-xs">Check arduino-cli</button>
+              </div>
+              <div id="setCliResult" class="font-mono text-[11px] text-lab-muted"></div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('setDefaultBaud').addEventListener('change', e => {
+        updateSettings({ defaultBaud: Number(e.target.value) });
+        if (bridge) bridge.showToast(`Default baud set to ${e.target.value}`);
+      });
+      (async () => {
+        const el = document.getElementById('setFolderName');
+        if (el && desktop && desktop.getProjectFolder) {
+          const f = await desktop.getProjectFolder();
+          el.textContent = f || 'Not Linked';
+        }
+      })();
+      document.getElementById('setPickFolderBtn').addEventListener('click', async () => {
+        if (!desktop || !desktop.pickProjectFolder) return;
+        const r = await desktop.pickProjectFolder();
+        if (r && r.selected) {
+          const el = document.getElementById('setFolderName');
+          if (el) el.textContent = r.folderPath;
+          syncFolderStatusLabel();
+        }
+      });
+      document.getElementById('setCheckCliBtn').addEventListener('click', async () => {
+        const out = document.getElementById('setCliResult');
+        if (!desktop || !desktop.checkArduinoCli) {
+          if (out) out.textContent = 'Desktop IPC unavailable.';
+          return;
+        }
+        out.textContent = 'Checking arduino-cli...';
+        const res = await desktop.checkArduinoCli();
+        out.textContent = res && res.available ? `✓ Found (${res.devices ? res.devices.length : 0} device(s))` : `✕ ${res && res.error ? res.error : 'Not found in PATH'}`;
+        out.className = `font-mono text-[11px] ${res && res.available ? 'text-lab-emerald' : 'text-lab-rose'}`;
+      });
+      return;
+    }
+
+    if (subTab === 'shortcuts') {
+      const rows = [
+        ['Ctrl + K', 'Open Command Search & Formula Sheet'],
+        ['Ctrl + 1 .. 7', 'Switch Workspaces (Learn → Settings)'],
+        ['Ctrl + = / - / 0', 'Zoom In / Out / Reset App Scale'],
+        ['Mouse Wheel (Circuit)', 'Zoom Wokwi Circuit Canvas Under Cursor'],
+        ['Drag Background (Circuit)', 'Pan Around Wokwi Circuit Canvas'],
+        ['Ctrl + Z / Ctrl + Y', 'Undo / Redo Wiring & Part Changes'],
+        ['Delete / Backspace', 'Remove Selected Component on Canvas'],
+        ['Esc', 'Cancel Active Wire / Deselect Part'],
+        ['Space (Drive Mode)', 'Trigger Global E-STOP']
+      ];
+      body.innerHTML = `
+        <div class="space-y-4">
+          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-1">
+            <h2 class="font-bold text-base text-white">Keyboard &amp; Navigation Shortcuts</h2>
+            <p class="text-xs text-lab-muted">Quick controls across workspaces, Wokwi Circuit Simulator, and 3D Studio.</p>
+          </div>
+          <div class="rounded-xl bg-[#0c111a] border border-lab-border overflow-hidden">
+            <div class="divide-y divide-lab-border">
+              ${rows.map(([k, d]) => `
+                <div class="px-4 py-2.5 flex items-center justify-between gap-4 text-xs">
+                  <span class="text-lab-fg">${d}</span>
+                  <kbd class="px-2 py-0.5 rounded bg-[#121926] border border-lab-border font-mono text-[11px] text-lab-accent shrink-0">${k}</kbd>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (subTab === 'data') {
+      body.innerHTML = `
+        <div class="space-y-4">
+          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-1">
+            <h2 class="font-bold text-base text-white">Workspace Data &amp; Reset</h2>
+            <p class="text-xs text-lab-muted">Export preferences or restore default UI scaling and course state.</p>
+          </div>
+          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 flex flex-wrap gap-2.5">
+            <button type="button" id="setExportBtn" class="ui-btn px-3.5 py-2 font-mono text-xs">Export Settings JSON</button>
+            <button type="button" id="setResetDefaultsBtn" class="ui-btn-primary px-3.5 py-2 font-mono text-xs">Reset Settings to Defaults</button>
+            <button type="button" id="setResetProgressBtn" class="ui-btn px-3.5 py-2 font-mono text-xs text-lab-rose">Clear Course Progress</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('setExportBtn').addEventListener('click', () => {
+        if (bridge && bridge.downloadFile) {
+          bridge.downloadFile('quadruped_lab_settings.json', JSON.stringify(settings, null, 2));
+        }
+      });
+      document.getElementById('setResetDefaultsBtn').addEventListener('click', () => {
+        resetSettings();
+        if (bridge) bridge.showToast('Settings restored to defaults');
+      });
+      document.getElementById('setResetProgressBtn').addEventListener('click', () => {
+        try { localStorage.removeItem('quadruped_lab_v6_state'); } catch (_) {}
+        if (bridge) bridge.showToast('Course progress cleared — reload app to reset checklist');
+      });
+      return;
+    }
+
+    // Default subTab: 'display'
+    body.innerHTML = `
+      <div class="space-y-4">
+        <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="font-bold text-base text-white">Display, Window Scaling &amp; Layout</h2>
+            <p class="text-xs text-lab-muted">Control automatic window-proportional UI zoom, fluid container width, sidebar sizing, and 3D render quality.</p>
+          </div>
+          <span id="setLiveZoomOut" class="font-mono text-[11px] px-2.5 py-1 rounded-lg bg-[#121926] border border-lab-border text-lab-accent">Current Zoom: ${curZoomPct}%</span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-4">
+            <div class="font-mono text-[11px] uppercase text-lab-accent font-semibold">Window Scaling</div>
+
+            <label class="flex items-center justify-between gap-3 cursor-pointer">
+              <div>
+                <div class="text-xs font-semibold text-white">Auto-Scale UI with Window Size</div>
+                <div class="text-[11px] text-lab-muted">Proportionally scales interface zoom as you resize the window</div>
+              </div>
+              <input id="setAutoScale" type="checkbox" ${settings.autoScaleWindow ? 'checked' : ''} class="w-4 h-4 accent-sky-400" />
+            </label>
+
+            <label class="block space-y-1.5">
+              <div class="flex justify-between font-mono text-xs">
+                <span class="text-lab-muted">UI Scale Multiplier</span>
+                <span id="setUiScaleVal" class="text-white">${settings.uiScalePct}%</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input id="setUiScale" type="range" min="75" max="135" step="5" value="${settings.uiScalePct}" class="flex-1" />
+                <button type="button" id="setResetScaleBtn" class="ui-btn px-2 py-1 font-mono text-[10px]">100%</button>
+              </div>
+            </label>
+
+            <label class="flex items-center justify-between gap-3 cursor-pointer pt-1 border-t border-lab-border">
+              <div>
+                <div class="text-xs font-semibold text-white">Full-Width Fluid Workspace</div>
+                <div class="text-[11px] text-lab-muted">Stretch Learn, Hardware &amp; Wokwi views across wide windows</div>
+              </div>
+              <input id="setFluidLayout" type="checkbox" ${settings.fluidLayout ? 'checked' : ''} class="w-4 h-4 accent-sky-400" />
+            </label>
+          </div>
+
+          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-4">
+            <div class="font-mono text-[11px] uppercase text-lab-accent font-semibold">Sidebar &amp; 3D Studio</div>
+
+            <label class="block space-y-1.5">
+              <div class="flex justify-between font-mono text-xs">
+                <span class="text-lab-muted">Sidebar Width</span>
+                <span id="setSidebarWVal" class="text-white">${settings.sidebarWidthPx} px</span>
+              </div>
+              <input id="setSidebarWidth" type="range" min="190" max="300" step="10" value="${settings.sidebarWidthPx}" class="w-full" />
+            </label>
+
+            <label class="flex items-center justify-between gap-3 cursor-pointer">
+              <div>
+                <div class="text-xs font-semibold text-white">Auto-Collapse Sidebar on Narrow Windows</div>
+                <div class="text-[11px] text-lab-muted">Automatically hides sidebar below 1024px width</div>
+              </div>
+              <input id="setAutoCollapse" type="checkbox" ${settings.autoCollapseSidebar ? 'checked' : ''} class="w-4 h-4 accent-sky-400" />
+            </label>
+
+            <div class="space-y-1.5 pt-1 border-t border-lab-border">
+              <span class="font-mono text-[11px] text-lab-muted">3D Render Pixel Ratio Cap</span>
+              <div class="grid grid-cols-3 gap-1.5">
+                ${[
+                  { v: 1, lbl: '1× Fast' },
+                  { v: 1.5, lbl: '1.5× Balanced' },
+                  { v: 2, lbl: '2× Crisp' }
+                ].map(d => `
+                  <button type="button" data-set-dpr="${d.v}" class="ui-btn py-1.5 font-mono text-[11px] ${Number(settings.renderDpr) === d.v ? 'ui-btn-active' : ''}">${d.lbl}</button>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const refreshZoomLabel = () => {
+      const zLbl = document.getElementById('setLiveZoomOut');
+      if (zLbl) {
+        const z = (desktop && desktop.getZoomFactor) ? desktop.getZoomFactor() : 1;
+        zLbl.textContent = `Current Zoom: ${Math.round(z * 100)}%`;
+      }
+    };
+
+    document.getElementById('setAutoScale').addEventListener('change', e => {
+      updateSettings({ autoScaleWindow: e.target.checked });
+      refreshZoomLabel();
+    });
+    document.getElementById('setUiScale').addEventListener('input', e => {
+      const v = Number(e.target.value);
+      document.getElementById('setUiScaleVal').textContent = `${v}%`;
+      updateSettings({ uiScalePct: v });
+      refreshZoomLabel();
+    });
+    document.getElementById('setResetScaleBtn').addEventListener('click', () => {
+      document.getElementById('setUiScale').value = '100';
+      document.getElementById('setUiScaleVal').textContent = '100%';
+      updateSettings({ uiScalePct: 100 });
+      refreshZoomLabel();
+    });
+    document.getElementById('setFluidLayout').addEventListener('change', e => {
+      updateSettings({ fluidLayout: e.target.checked });
+    });
+    document.getElementById('setSidebarWidth').addEventListener('input', e => {
+      const v = Number(e.target.value);
+      document.getElementById('setSidebarWVal').textContent = `${v} px`;
+      updateSettings({ sidebarWidthPx: v });
+    });
+    document.getElementById('setAutoCollapse').addEventListener('change', e => {
+      updateSettings({ autoCollapseSidebar: e.target.checked });
+    });
+    body.querySelectorAll('[data-set-dpr]').forEach(btn => btn.addEventListener('click', () => {
+      updateSettings({ renderDpr: Number(btn.dataset.setDpr) });
+      renderSettingsView('display');
+    }));
+  }
+
   function setWorkspace(wsKey, subTabId) {
     if (!WORKSPACES[wsKey]) return;
     const prevWorkspace = currentWorkspace;
@@ -298,6 +657,11 @@
         bridge.renderToolboxTab('library');
       }
       renderLibraryView(currentSubTab.library);
+    } else if (wsKey === 'settings') {
+      if (window.quadrupedBenchUpgrades && window.quadrupedBenchUpgrades.disposeToolboxViews) {
+        window.quadrupedBenchUpgrades.disposeToolboxViews('settings');
+      }
+      renderSettingsView(currentSubTab.settings);
     } else {
       const targetTab = currentSubTab[wsKey];
       if (bridge && typeof bridge.renderToolboxTab === 'function') {
@@ -314,7 +678,7 @@
       setWorkspace('studio3d');
       return;
     }
-    if (['pinout', 'tools', 'bom', 'power3d', 'trouble'].includes(tab)) {
+    if (['wokwi', 'pinout', 'tools', 'bom', 'power3d', 'trouble'].includes(tab)) {
       setWorkspace('hardware', tab);
       return;
     }
@@ -488,14 +852,40 @@
     });
   }
 
+  window.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const key = e.key;
+    if (key >= '1' && key <= '7') {
+      const order = ['learn', 'studio3d', 'hardware', 'motion', 'firmware', 'library', 'settings'];
+      const ws = order[Number(key) - 1];
+      if (ws) {
+        e.preventDefault();
+        setWorkspace(ws);
+      }
+      return;
+    }
+    if (key === '=' || key === '+') {
+      e.preventDefault();
+      updateSettings({ uiScalePct: Math.min(135, (Number(settings.uiScalePct) || 100) + 5) });
+    } else if (key === '-') {
+      e.preventDefault();
+      updateSettings({ uiScalePct: Math.max(75, (Number(settings.uiScalePct) || 100) - 5) });
+    } else if (key === '0') {
+      e.preventDefault();
+      updateSettings({ uiScalePct: 100 });
+    }
+  });
+
   window.addEventListener('resize', () => {
-    if (window.innerWidth < 1024 && !sidebarCollapsed) {
+    applyResponsiveScale();
+    if (settings.autoCollapseSidebar && window.innerWidth < 1024 && !sidebarCollapsed) {
       sidebarCollapsed = true;
       applySidebarState();
     }
   });
 
   applySidebarState();
+  applySettings();
   updateBreadcrumb();
   updateHardwareTopBar();
 
@@ -508,6 +898,10 @@
     openBottomConsole: () => setBottomConsole(true),
     setBottomConsole,
     appendConsoleLine,
-    syncFolderStatusLabel
+    syncFolderStatusLabel,
+    getSettings: () => ({ ...settings }),
+    updateSettings,
+    resetSettings,
+    applyResponsiveScale
   };
 })();

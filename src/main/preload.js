@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 function subscribe(channel, callback) {
   if (typeof callback !== 'function') return () => {};
@@ -30,5 +30,7 @@ contextBridge.exposeInMainWorld('quadrupedDesktop', {
   openPopoutVideo: (url, title) => ipcRenderer.invoke('desktop:open-popout-video', { url, title }),
   openPopoutPinout: (payload) => ipcRenderer.invoke('desktop:open-popout-pinout', payload),
   onPopoutPinoutData: (callback) => subscribe('popout:pinout-data', callback),
-  setAlwaysOnTop: (flag) => ipcRenderer.invoke('desktop:set-always-on-top', Boolean(flag))
+  setAlwaysOnTop: (flag) => ipcRenderer.invoke('desktop:set-always-on-top', Boolean(flag)),
+  setZoomFactor: (factor) => webFrame.setZoomFactor(Math.max(0.7, Math.min(1.5, Number(factor) || 1))),
+  getZoomFactor: () => webFrame.getZoomFactor()
 });

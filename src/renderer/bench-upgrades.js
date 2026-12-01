@@ -1141,6 +1141,7 @@ arduino-cli core install esp32:esp32</pre>
      5. TOOLBOX & STAGE HOOKS (SYNC + FLASH + POP-OUT PINOUT + 3D SANDBOX)
   ========================================================================= */
   let activeSandbox3D = null;
+  let activeWokwiBench = null;
   let stageEditor = null;
   let tab8Editor = null;
 
@@ -1148,6 +1149,7 @@ arduino-cli core install esp32:esp32</pre>
   if (closeToolboxBtn) {
     closeToolboxBtn.addEventListener('click', () => {
       if (activeSandbox3D) { activeSandbox3D.dispose(); activeSandbox3D = null; }
+      if (activeWokwiBench) { activeWokwiBench.dispose(); activeWokwiBench = null; }
       if (activeStlInspector) { activeStlInspector.dispose(); activeStlInspector = null; }
       if (tab8Editor) { tab8Editor.dispose(); tab8Editor = null; }
     });
@@ -1161,6 +1163,10 @@ arduino-cli core install esp32:esp32</pre>
     if (keepTab !== 'sandbox3d' && activeSandbox3D) {
       activeSandbox3D.dispose();
       activeSandbox3D = null;
+    }
+    if (keepTab !== 'wokwi' && activeWokwiBench) {
+      activeWokwiBench.dispose();
+      activeWokwiBench = null;
     }
     if (keepTab !== 'editor' && tab8Editor) {
       tab8Editor.dispose();
@@ -1187,6 +1193,11 @@ arduino-cli core install esp32:esp32</pre>
         } else {
           activeSandbox3D = window.QuadrupedSandbox3D.mountSandbox3D(body);
         }
+      }
+    } else if (tab === 'wokwi') {
+      const host = document.getElementById('wokwiBenchHost');
+      if (host && window.QuadrupedWokwiBench && typeof window.QuadrupedWokwiBench.mountWokwiBench === 'function') {
+        activeWokwiBench = window.QuadrupedWokwiBench.mountWokwiBench(host);
       }
     } else if (tab === 'selftest') {
       renderInlineSelfTest(detail);

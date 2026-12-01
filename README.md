@@ -9,7 +9,7 @@ Desktop robotics workbench for designing, wiring, programming, calibrating, and 
   - **Component Layout & CoG**: Place and swap all 8 onboard electronics modules across top, bottom, and under-belly slots with real-time Center of Gravity tracking, support polygon margin checks, preset layouts, and hover component descriptions.
   - **3D Pin-to-Pin Wiring**: Route deck-hugging wires across pins, toggle UBEC `5V`/`6V`/`7.4V` jumpers, filter rails by power or I2C/logic, and catch brownouts, over-voltage, missing ground, reversed capacitor, or swapped SDA/SCL before powering real hardware.
   - **Walk Test & Terrain Obstacles**: Test `Stand`, `Creep`, and `Trot` gaits across 7 terrain profiles (`Flat`, `Ramp`, `Step / Curb`, `Stairs`, `Bumpy`, `Side-Slope`, `Rocky Blocks`) with foot-lift clearance detection and IMU leveling, plus USB/Wi-Fi Digital Twin telemetry sync.
-- **Hardware Bench**: Interactive SVG pinout schematic, tool visual guide, BOM tracker, battery runtime & AWG calculator, Three.js STL model inspector, and fault troubleshooting matrix.
+- **Hardware Bench**: Interactive Wokwi Wiring Bench (`@wokwi/elements` ESP32, MPU6050, servos & switch), SVG pinout schematic, tool visual guide, BOM tracker, battery runtime & AWG calculator, Three.js STL model inspector, and fault troubleshooting matrix.
 - **Motion & Calibration**: Per-joint trim calibration (`calib.h` export), 12-servo self-test wizard, and multi-step pose sequencer (`poses.h` export).
 - **Firmware & Live Telemetry**: Built-in CodeMirror 6 C++ editor, ESP32 USB serial monitor, live telemetry plotter/CSV export, gamepad/keyboard Wi-Fi drive, and `arduino-cli` USB + Wi-Fi OTA flashing.
 - **4-Stage Robotics Curriculum**: Interactive lessons, inline schematics, HTML5 canvas simulations, knowledge checks, lab notebook, and embedded video/doc viewer.
@@ -51,6 +51,7 @@ npm run package:linux # Build Linux AppImage in dist/
 │       ├── desktop-shell.js  # In-app link/video viewer & WebSerial bridge
 │       ├── bench-upgrades.js # Calibration, self-test, OTA, plotter & pose UI
 │       ├── sandbox3d-entry.js# Three.js 3D quadruped builder, wiring & walk simulator
+│       ├── wokwi-bench-entry.js # Wokwi elements interactive wiring workbench
 │       ├── stl-viewer-entry.js
 │       ├── code-editor-entry.js
 │       └── input.css
