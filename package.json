@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "Quadruped Lab — 12-DOF ESP32 Robotics Course Desktop App",
   "author": "kocko1",
-  "license": "MIT",
+  "license": "CC-BY-NC-SA-4.0",
   "keywords": [
     "robotics",
     "quadruped",

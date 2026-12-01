@@ -60,4 +60,9 @@ npm run package:linux # Build Linux AppImage in dist/
 
 ## License
 
-[MIT](LICENSE)
+Copyright (c) 2026 kocko1. Licensed under [CC BY-NC-SA 4.0](LICENSE).
+
+- **You may** change it and build your own projects on top of it.
+- **Give credit**: link back to this repository and keep the copyright notice.
+- **Non-commercial only**: you may not sell it or use it for commercial purposes.
+- **Share alike**: if you share a modified version, it must use the same license.
