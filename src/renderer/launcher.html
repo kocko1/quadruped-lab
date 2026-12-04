@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quadruped Lab — Choose a robot</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    .launch-card { transition: transform 0.15s ease, border-color 0.15s ease, background-color 0.15s ease; }
+    .launch-card:hover, .launch-card:focus-visible { transform: translateY(-3px); outline: none; }
+  </style>
+</head>
+<body class="h-screen overflow-hidden flex flex-col bg-lab-bg text-lab-fg antialiased">
+  <header id="studioTopBar" class="h-11 shrink-0 bg-lab-surface border-b border-lab-border px-3 flex items-center gap-2.5 select-none">
+    <span class="font-bold text-sm text-white tracking-tight">Quadruped Lab</span>
+    <span class="text-slate-600 text-xs">/</span>
+    <span class="font-mono text-[11px] text-lab-accent">Choose a robot</span>
+  </header>
+
+  <main class="flex-1 overflow-auto flex items-center justify-center p-6">
+    <div class="w-full max-w-4xl">
+      <h1 class="text-xl font-semibold text-white">What are you building today?</h1>
+      <p class="mt-1 text-sm text-lab-muted">Both robots run on an ESP32 and are simulated with MuJoCo physics. You can switch at any time from the top bar.</p>
+
+      <div class="mt-6 grid gap-4 sm:grid-cols-2">
+        <a href="index.html" data-robot="dog" class="launch-card block rounded-2xl border border-lab-border bg-lab-surface p-5 hover:border-sky-400/60 focus-visible:border-sky-400/60">
+          <div class="flex items-center gap-3">
+            <div class="w-12 h-12 rounded-xl bg-sky-500/15 border border-sky-400/40 flex items-center justify-center">
+              <svg viewBox="0 0 24 24" class="w-7 h-7 text-sky-400" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="5" y="7" width="14" height="6" rx="2"></rect>
+                <path d="M7 13l-2 6M10 13l-1 6M14 13l1 6M17 13l2 6"></path>
+              </svg>
+            </div>
+            <div>
+              <h2 class="text-base font-semibold text-white">Quadruped robot dog</h2>
+              <p class="text-[11px] font-mono text-sky-300">12 servos · walking gaits</p>
+            </div>
+          </div>
+          <p class="mt-3 text-sm text-lab-muted">The full lab: course, 3D Studio for frame, parts and wiring, walk tests, firmware editor and the physics bench.</p>
+          <span class="mt-4 inline-block rounded-lg bg-sky-500/20 border border-sky-400/50 px-3 py-1.5 text-xs font-semibold text-sky-200">Open the dog lab →</span>
+        </a>
+
+        <a href="car.html" data-robot="car" class="launch-card block rounded-2xl border border-lab-border bg-lab-surface p-5 hover:border-amber-400/60 focus-visible:border-amber-400/60">
+          <div class="flex items-center gap-3">
+            <div class="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center">
+              <svg viewBox="0 0 24 24" class="w-7 h-7 text-amber-400" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 13l2-5h11l3 5"></path>
+                <rect x="2" y="13" width="20" height="4" rx="1.5"></rect>
+                <circle cx="7" cy="18" r="2"></circle>
+                <circle cx="17" cy="18" r="2"></circle>
+              </svg>
+            </div>
+            <div>
+              <h2 class="text-base font-semibold text-white">RC car</h2>
+              <p class="text-[11px] font-mono text-amber-300">motor + steering servo · self-driving</p>
+            </div>
+          </div>
+          <p class="mt-3 text-sm text-lab-muted">Car simulator: drive it by keyboard or let the ToF autopilot steer around obstacles, with motor, ESC and battery models.</p>
+          <span class="mt-4 inline-block rounded-lg bg-amber-500/20 border border-amber-400/50 px-3 py-1.5 text-xs font-semibold text-amber-200">Open the car sim →</span>
+        </a>
+      </div>
+      <label class="mt-5 flex items-center gap-2 text-xs text-lab-muted">
+        <input id="rememberChoice" type="checkbox"> Skip this screen next time and open my last choice
+      </label>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var KEY = 'quadruped_lab_launch_choice_v1';
+      var remember = document.getElementById('rememberChoice');
+      var saved = null;
+      try { saved = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { saved = null; }
+      // ?pick=1 always shows the chooser (the "Robots" button links here that way)
+      var forceShow = /[?&]pick=1/.test(location.search);
+      if (saved && saved.skip && !forceShow) {
+        location.replace(saved.robot === 'car' ? 'car.html' : 'index.html');
+        return;
+      }
+      remember.checked = Boolean(saved && saved.skip);
+      remember.addEventListener('change', function () {
+        try { localStorage.setItem(KEY, JSON.stringify({ skip: remember.checked, robot: (saved && saved.robot) || 'dog' })); } catch (e) {}
+      });
+      document.querySelectorAll('[data-robot]').forEach(function (a) {
+        a.addEventListener('click', function () {
+          try { localStorage.setItem(KEY, JSON.stringify({ skip: remember.checked, robot: a.dataset.robot })); } catch (e) {}
+        });
+      });
+      if (/Mac/i.test(navigator.platform)) document.body.classList.add('platform-darwin');
+    })();
+  </script>
+</body>
+</html>

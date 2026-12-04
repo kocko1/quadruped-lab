@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { buildImportedCircuit3D } from './sandbox3d-circuit-import.js';
 import { createQuadrupedPhysicsWorld } from './sandbox3d-physics.js';
+import { UBEC_RATINGS } from './servo-model.js';
 import {
   MCU_PRESETS,
   DEFAULT_MCU_SKETCH,
@@ -42,9 +43,9 @@ const COMPONENTS_META = [
   },
   {
     id: 'ubec',
-    name: 'HENGE 8A UBEC',
-    massG: 22,
-    desc: 'High-current switching regulator supplying 5V (safe for MG90S) up to 8A peak servo draw.',
+    name: 'Servo UBEC (8/10/20 A)',
+    massG: 48,
+    desc: 'High-current switching regulator for the servo rail, 5V/6V/7.4V jumper. Pick its rating (8, 10 or 20 A continuous) next to the jumper: twelve MG996R servos can pull more than 8 A, and a starved rail cuts their torque.',
     pinsInfo: 'VIN, GND, VOUT (5V/6V/7.4V jumper)',
     placementTip: 'Bottom or front deck near PCA9685 screw terminals to keep 16 AWG runs short.'
   },
@@ -481,6 +482,7 @@ export function mountSandbox3D(hostEl, opts = {}) {
     placements: JSON.parse(JSON.stringify(DEFAULT_PLACEMENTS)),
     selectedCompId: 'battery',
     ubecVolt: 5.0,
+    ubecAmps: 20,
     mainSwitchOn: false,
     servoHarnessWired: true,
     wires: DEFAULT_WIRES.map((w, i) => ({ id: 'ref_' + i, ...w })),
@@ -1695,6 +1697,98 @@ export function mountSandbox3D(hostEl, opts = {}) {
     });
   }
 
+  // The robot as the MuJoCo Physics Bench builds it: frame, servos, UBEC jumper and every
+  // placed part with its mass, size and slot position (mm, body frame: x forward, y up, z right).
+  // Servo rail current limit: the main UBEC's rating, plus 8 A when the secondary rail is fitted
+  function getUbecLimitA() {
+    const dual = Boolean(state.placements.dual_ubec && state.placements.dual_ubec.slotId);
+    return (Number(state.ubecAmps) || 20) + (dual ? 8 : 0);
+  }
+
+  function getPhysicsRobotConfig() {
+    const m = computeMassAndCom();
+    const payload = [];
+    for (const [compId, pl] of Object.entries(state.placements || {})) {
+      if (!pl || !pl.slotId || !COMP_MAP[compId]) continue;
+      const pos = getSlotLocalPos(pl.slotId);
+      const dims = COMP_DIMS[compId] || [24, 12, 20];
+      payload.push({
+        id: compId,
+        label: COMP_MAP[compId].name || compId,
+        massG: getComponentMassG(compId),
+        x: pos.x,
+        y: pos.y + (pos.upsideDown ? -dims[1] * 0.5 : dims[1] * 0.5),
+        z: pos.z,
+        w: dims[0],
+        h: dims[1],
+        d: dims[2]
+      });
+    }
+    return {
+      servoId: state.frame.servoId,
+      supplyV: state.ubecVolt,
+      ubecMaxA: getUbecLimitA(),
+      lengthMm: state.frame.length,
+      widthMm: state.frame.width,
+      deckMm: state.frame.deckSpacing,
+      hipOffsetMm: state.frame.hipOffset,
+      l1Mm: state.frame.l1,
+      l2Mm: state.frame.l2,
+      kneeDir: state.frame.kneeDir,
+      frameMassG: m.frameMassG,
+      legMassG: m.legMassG,
+      payload
+    };
+  }
+
+  const MUJOCO_TERRAINS = { flat: 'flat', ramp: 'ramp', step: 'step', trench: 'trench' };
+  let mujocoOverlay = null;
+  function closeMujocoTest() {
+    if (!mujocoOverlay) return;
+    try { mujocoOverlay.view.dispose(); } catch (_) {}
+    window.removeEventListener('keydown', mujocoOverlay.onKey);
+    mujocoOverlay.el.remove();
+    mujocoOverlay = null;
+  }
+  function openMujocoTest() {
+    const bench = window.QuadrupedLegBench;
+    if (!bench || typeof bench.mountRobotView !== 'function') {
+      if (window.quadrupedShowToast) window.quadrupedShowToast('The physics bench bundle is not loaded.', { type: 'warn' });
+      return;
+    }
+    closeMujocoTest();
+    // The Studio's own walk sim keeps running underneath otherwise
+    state.simPaused = true;
+    const terrain = MUJOCO_TERRAINS[state.walk.terrain] || 'flat';
+    const scenario = state.walk.gait === 'creep' ? 'creep' : state.walk.gait === 'stand' ? 'stand' : 'trot';
+    const notes = [];
+    if (!MUJOCO_TERRAINS[state.walk.terrain]) notes.push(`MuJoCo has no ${state.walk.terrain} course yet; testing on flat ground.`);
+    if (!['trot', 'creep', 'stand'].includes(state.walk.gait)) notes.push(`${state.walk.gait} is not in the MuJoCo controller; testing trot.`);
+    if (!['mg90s', 'mg996r', 'ds3218'].includes(state.frame.servoId)) notes.push('No physics model for this servo yet; using MG996R.');
+    if (state.frame.dof === 8) notes.push('The physics robot always has 12 servos (with hip roll).');
+    const el = document.createElement('div');
+    el.className = 'fixed inset-0 flex items-start justify-center overflow-auto p-4';
+    el.style.zIndex = '10000';
+    el.style.background = 'rgba(0, 0, 0, 0.72)';
+    el.innerHTML = `
+      <div class="w-full max-w-[1400px] rounded-2xl border border-lab-border bg-lab-surface p-3 space-y-2">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-semibold text-lab-fg">MuJoCo physics test of this layout</h3>
+            <p class="text-[11px] text-lab-muted">Same frame, servos, UBEC jumper and parts as the Studio. ${notes.map(n => escapeHtml(n)).join(' ')}</p>
+          </div>
+          <button type="button" data-mj-close class="ui-btn px-3 py-1.5 text-xs">Close</button>
+        </div>
+        <div data-mj-host></div>
+      </div>`;
+    document.body.appendChild(el);
+    const onKey = (e) => { if (e.key === 'Escape') closeMujocoTest(); };
+    window.addEventListener('keydown', onKey);
+    el.querySelector('[data-mj-close]').addEventListener('click', closeMujocoTest);
+    const view = bench.mountRobotView(el.querySelector('[data-mj-host]'), { robot: getPhysicsRobotConfig(), terrain, scenario });
+    mujocoOverlay = { el, view, onKey };
+  }
+
   function getStandHeightMm() {
     return Math.min(state.frame.l1 + state.frame.l2 - 8, (state.frame.l1 + state.frame.l2) * 0.76);
   }
@@ -1760,6 +1854,7 @@ export function mountSandbox3D(hostEl, opts = {}) {
   }
 
   function getComponentMassG(compId) {
+    if (compId === 'ubec') return (UBEC_RATINGS.find(u => u.amps === state.ubecAmps) || UBEC_RATINGS[UBEC_RATINGS.length - 1]).massG;
     if (compId === 'payload_block') return Math.max(10, Number(state.customPayloadMassG) || 150);
     return (COMP_MAP[compId] && COMP_MAP[compId].massG) || 0;
   }
@@ -2391,12 +2486,12 @@ export function mountSandbox3D(hostEl, opts = {}) {
       g.add(makePinMesh('SW_IN', 'switch', 'IN (Batt+)', '7.4V Batt', new THREE.Vector3(-11, 4.5, -4)));
       g.add(makePinMesh('SW_OUT', 'switch', 'OUT (Switched+)', '7.4V Batt', new THREE.Vector3(11, 4.5, 4)));
     } else if (compId === 'ubec') {
-      // HENGE 8A UBEC with ribbed aluminum heatsink, label & 3 clickable jumper posts
+      // Servo UBEC with ribbed aluminum heatsink, label & 3 clickable jumper posts
       addBox(36, 9, 22, 0x111827, 0, 4.5, 0, { roughness: 0.55 });
       for (let f = -1; f <= 1; f += 0.65) {
         addBox(33, 2.8, 1.4, 0x64748b, 0, 10.4, f * 8, { metalness: 0.8, roughness: 0.3 });
       }
-      addSilkPlate(26, 10, 12.0, 0, -5, 'ubec_lbl', 'HENGE 8A', '5V/6V/7.4V', '#0f172a', '#38bdf8');
+      addSilkPlate(26, 10, 12.0, 0, -5, 'ubec_lbl', `UBEC ${state.ubecAmps || 20}A`, '5V/6V/7.4V', '#0f172a', '#38bdf8');
       [5.0, 6.0, 7.4].forEach((v, idx) => {
         const active = state.ubecVolt === v;
         const j = new THREE.Mesh(
@@ -4049,7 +4144,7 @@ export function mountSandbox3D(hostEl, opts = {}) {
           const servoCnt = state.frame.dof === 8 ? 8 : 12;
           const estA = 0.25 + (servoCnt * (srvSpec.stallCurrentA || 0.8) * (0.08 + 0.32 * activeLoadFrac) * dragMul) + (sData.hasLidar ? 0.45 : 0) + (mech.hasGyroStabilizer ? 0.55 + (state.walk.gyroTorqueNm || 0) * 1.6 : 0) + (sData.hasCam ? 0.25 : 0) + (sData.hasStereo ? 0.35 : 0) + (sData.hasRadar ? 0.12 : 0);
           state.walk.estBusCurrentA = Number(estA.toFixed(2));
-          const ubecLimitA = mech.hasDualUbec ? 16.0 : 8.0;
+          const ubecLimitA = getUbecLimitA();
           state.walk.ubecSag = estA > ubecLimitA;
 
           // Real-world Li-Ion battery discharge & servo thermal model
@@ -4798,7 +4893,7 @@ export function mountSandbox3D(hostEl, opts = {}) {
               ? '3-LEG WALK (TRIPOD)'
               : state.walk.gait.toUpperCase();
         const gyroSuffix = state.walk.gyroActive ? ' · GYRO' : '';
-        const warnSuffix = state.walk.ubecSag ? ' · ⚠ UBEC 8A SAG' : state.walk.slopeSlipFrac > 0.05 ? ' · SLIP' : '';
+        const warnSuffix = state.walk.ubecSag ? ` · ⚠ UBEC ${getUbecLimitA()}A SAG` : state.walk.slopeSlipFrac > 0.05 ? ' · SLIP' : '';
         setOverlayBadge(`LIVE 3D ${gaitLbl}${gyroSuffix}${warnSuffix} · Terrain: ${state.walk.terrain.toUpperCase()} · Load ${mech.peakLoadPct}%`, 'bg-emerald-950/90 border-lab-emerald text-emerald-200');
       } else {
         setOverlayBadge('Select Terrain & click Drop & Test Walk', 'bg-lab-surface/90 border-lab-border text-lab-muted');
@@ -5226,7 +5321,13 @@ export function mountSandbox3D(hostEl, opts = {}) {
           </div>
 
           <div class="space-y-1">
-            <span class="font-mono text-[10px] uppercase text-lab-muted">HENGE 8A UBEC Voltage Jumper</span>
+            <span class="font-mono text-[10px] uppercase text-lab-muted">Servo UBEC rating (continuous)</span>
+            <div class="grid grid-cols-3 gap-1.5">
+              ${UBEC_RATINGS.map(u => `
+                <button type="button" data-sb-ubec-a="${u.amps}" class="ui-btn py-1.5 font-mono text-xs ${state.ubecAmps === u.amps ? 'ui-btn-active' : ''}">${u.label}</button>
+              `).join('')}
+            </div>
+            <span class="font-mono text-[10px] uppercase text-lab-muted">UBEC Voltage Jumper</span>
             <div class="grid grid-cols-3 gap-1.5">
               ${[5.0, 6.0, 7.4].map(v => `
                 <button type="button" data-sb-ubec="${v}" class="ui-btn py-1.5 font-mono text-xs ${state.ubecVolt === v ? (v === 7.4 ? 'border-lab-rose text-lab-rose bg-rose-500/15' : v === 6.0 ? 'border-lab-amber text-lab-amber bg-amber-500/15' : 'ui-btn-active') : ''}">${v}V</button>
@@ -5266,6 +5367,12 @@ export function mountSandbox3D(hostEl, opts = {}) {
       panelLeftEl.querySelectorAll('[data-sb-wfilter]').forEach(b => b.addEventListener('click', () => {
         state.wireFilter = b.dataset.sbWfilter;
         applyWireVisibility();
+        renderLeftPanel();
+      }));
+      panelLeftEl.querySelectorAll('[data-sb-ubec-a]').forEach(b => b.addEventListener('click', () => {
+        state.ubecAmps = Number(b.dataset.sbUbecA);
+        rebuildRobotGeometry();
+        if (state.mainSwitchOn) triggerPowerTest();
         renderLeftPanel();
       }));
       panelLeftEl.querySelectorAll('[data-sb-ubec]').forEach(b => b.addEventListener('click', () => {
@@ -5320,6 +5427,7 @@ export function mountSandbox3D(hostEl, opts = {}) {
           <button type="button" id="sbPushRobotBtn" class="ui-btn px-2.5 py-2 font-mono text-[11px] text-amber-300" title="Apply rigid-body impulse shove">💥 Push</button>
           <button type="button" id="sbStopWalkBtn" class="ui-btn px-2.5 py-2 font-mono text-xs">Reset</button>
         </div>
+        <button type="button" id="sbMujocoTestBtn" class="ui-btn w-full py-1.5 text-xs" title="Run this robot, with this layout, in full MuJoCo physics">MuJoCo physics test of this layout</button>
 
         <div class="p-2 rounded-lg bg-lab-inset border border-lab-border space-y-1.5">
           <div class="flex items-center justify-between font-mono text-[10px]">
@@ -5523,6 +5631,7 @@ export function mountSandbox3D(hostEl, opts = {}) {
         renderLeftPanel();
       });
       document.getElementById('sbDropWalkBtn').addEventListener('click', () => startWalkTest());
+      document.getElementById('sbMujocoTestBtn')?.addEventListener('click', () => openMujocoTest());
       document.getElementById('sbPushRobotBtn')?.addEventListener('click', () => {
         if (!state.walk.active) return;
         if (state.walk.gait === 'rearup') {
@@ -6807,6 +6916,7 @@ export function mountSandbox3D(hostEl, opts = {}) {
       };
     },
     applyCameraPreset,
+    getPhysicsRobotConfig,
     getPayloadSnapshot: () => {
       const m = computeMassAndCom();
       const srv = SERVO_CLASSES[state.frame.servoId] || SERVO_CLASSES.mg90s;
@@ -6915,7 +7025,9 @@ export function mountSandbox3D(hostEl, opts = {}) {
         const lastSnap = api.getPayloadSnapshot();
         window.quadrupedLast3DPayloadSnap = lastSnap;
         localStorage.setItem('quadruped_lab_3d_payload_snap_v1', JSON.stringify(lastSnap));
+        localStorage.setItem('quadruped_lab_3d_physics_robot_v1', JSON.stringify(getPhysicsRobotConfig()));
       } catch (_) {}
+      closeMujocoTest();
       disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
       if (mcuEditor && typeof mcuEditor.dispose === 'function') mcuEditor.dispose();

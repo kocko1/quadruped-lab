@@ -4,6 +4,9 @@ Desktop robotics workbench for designing, wiring, programming, calibrating, and 
 
 ## Features
 
+- **Launcher**: the app opens on a robot chooser, the quadruped dog lab or the RC car simulator. "Skip this screen next time" remembers the choice, and the Robots button in either page brings the chooser back.
+- **RC car simulator (MuJoCo)**: a sprung 1.3 kg car on four tyres with a DS3218 steering servo, a 130, 370 or 3650 brushless motor through an open differential, an ESC with current limit and brake, and a 2S or 3S LiPo that sags under load. 4WD or rear-wheel drive. Drive it with WASD or the arrow keys, or hand over to the autopilot, which steers with three VL53L0X time-of-flight sensors and reverses and turns when boxed in. Four courses: an obstacle arena, a slalom, a ramp jump and rough ground, with live speed, current, battery and tilt plots.
+- **RC car build & learn**: a parts list (with the parts people most often get wrong), a wiring diagram and pin table, a 10-step assembly checklist that remembers your progress, seven lessons with knowledge checks (drivetrain, motors and ESCs, LiPo safety, steering, time-of-flight sensors, the autopilot, failsafes), a troubleshooting table, and the ESP32 firmware: Wi-Fi drive page, three VL53L0X sensors, ESC reverse handling, battery cut-off and the same autopilot as the simulator.
 - **3D Studio (Three.js)**
   - **Frame & Leg Builder**: Adjust chassis dimensions, deck spacing, PLA+/PETG/Carbon Fiber mass, thigh/shin lengths (`L1`/`L2`), knee geometry (dog vs. insect), and servo class (`MG90S`, `MG996R`, `DS3218`), and export `robot_config.h`.
   - **Component Layout & CoG**: Place and swap all 8 onboard electronics modules across top, bottom, and under-belly slots with real-time Center of Gravity tracking, support polygon margin checks, preset layouts, and hover component descriptions.
@@ -11,9 +14,10 @@ Desktop robotics workbench for designing, wiring, programming, calibrating, and 
   - **Walk Test & Terrain Obstacles**: Test `Stand`, `Creep`, and `Trot` gaits across 7 terrain profiles (`Flat`, `Ramp`, `Step / Curb`, `Stairs`, `Bumpy`, `Side-Slope`, `Rocky Blocks`) with foot-lift clearance detection and IMU leveling, plus USB/Wi-Fi Digital Twin telemetry sync.
 - **Hardware Bench**: Interactive Wokwi Wiring Bench (`@wokwi/elements` ESP32, MPU6050, servos & switch), SVG pinout schematic, tool visual guide, BOM tracker, battery runtime & AWG calculator, Three.js STL model inspector, and fault troubleshooting matrix.
 - **Motion & Calibration**: Per-joint trim calibration (`calib.h` export), 12-servo self-test wizard, and multi-step pose sequencer (`poses.h` export).
-- **Physics Bench (Rapier physics)**: MG90S/MG996R/DS3218 servo models (torque-speed curve, supply voltage, deadband and gear lash) driving real rigid bodies.
-  - **Full robot**: a free-standing four-leg robot with 12 servo joints, held up only by its feet. Trot and creep gaits with leg IK, gyro heading hold and IMU leveling cross flat ground, a 20 mm step, a trench and a 10° ramp. A side-shove test shows whether the servos can hold the stance. Live speed and turn controls, plus tilt, speed, current and servo-load plots.
-  - **Single leg**: one 3-DOF leg on a test stand with hold-weight, step-onto-block, push and battery-sag tests and live angle, torque and current plots.
+- **Physics Bench**: MG90S/MG996R/DS3218 servo models (torque-speed curve, supply voltage, deadband, gear lash and gearbox inertia) driving real rigid bodies.
+  - **Full robot (MuJoCo)**: a free-standing four-leg robot with 12 servo joints, held up only by its feet. Every electronics part sits at its chassis slot as its own mass, from the default layout or straight from the 3D Studio, so the centre of mass and inertia come from the real build. Trot and creep gaits with leg IK, gyro heading hold, IMU leveling from the MPU6050 position and centre-of-mass trim cross flat ground, a 20 mm step, a trench and a 10° ramp. Servo angles go out at the PCA9685's PWM rate (50 or 200 Hz), and all twelve servos share one UBEC (8, 10 or 20 A, set in the Studio or the bench) whose rail folds back when they ask for more than its rating. A side-shove test shows whether the servos can hold the stance. Live speed and turn controls, plus tilt, speed, current and servo-load plots.
+  - **Single leg (Rapier)**: one 3-DOF leg on a test stand with hold-weight, step-onto-block, push and battery-sag tests and live angle, torque and current plots.
+- **MuJoCo test from the 3D Studio**: the Walk Test has a button that runs the robot you built, with its frame, servos, UBEC jumper and part layout, in the MuJoCo physics bench.
 - **Firmware & Live Telemetry**: Built-in CodeMirror 6 C++ editor, ESP32 USB serial monitor, live telemetry plotter/CSV export, gamepad/keyboard Wi-Fi drive, and `arduino-cli` USB + Wi-Fi OTA flashing.
 - **4-Stage Robotics Curriculum**: Interactive lessons, inline schematics, HTML5 canvas simulations, knowledge checks, lab notebook, and embedded video/doc viewer.
 
@@ -43,13 +47,21 @@ npm run package:linux # Build Linux AppImage in dist/
 ```text
 ├── scripts/
 │   ├── copy-fonts.js         # Copies local Inter & JetBrains Mono webfont files
+│   ├── copy-mujoco-wasm.js   # Copies the MuJoCo WebAssembly binary next to the bench bundle
 │   └── generate-icons.js     # Generates app SVG/PNG/ICO assets
 ├── src/
 │   ├── main/
 │   │   ├── main.js           # Electron main process, WebSerial, USB/OTA flashing, popouts
 │   │   └── preload.js        # Context-isolated IPC bridge
 │   └── renderer/
+│       ├── launcher.html     # Start screen: choose the robot dog lab or the RC car simulator
 │       ├── index.html        # Application UI and curriculum workspace
+│       ├── car.html          # RC car simulator page
+│       ├── car-sim-entry.js  # RC car simulator view: 3D, keyboard driving, autopilot & plots
+│       ├── car-learn.js      # RC car build & learn: parts, wiring, assembly, lessons, troubleshooting
+│       ├── car-firmware.js   # RC car ESP32 Arduino sketch (Wi-Fi drive, ToF autopilot, failsafes)
+│       ├── sandbox3d-mujoco-car.js     # MuJoCo RC car: MJCF model, motor/ESC/LiPo, ToF sensors, autopilot & courses
+│       ├── mujoco-loader.js            # Loads the MuJoCo WebAssembly module in the app pages
 │       ├── studio-shell.js   # Multi-workspace desktop shell
 │       ├── desktop-shell.js  # In-app link/video viewer & WebSerial bridge
 │       ├── bench-upgrades.js # Calibration, self-test, OTA, plotter & pose UI
@@ -58,8 +70,9 @@ npm run package:linux # Build Linux AppImage in dist/
 │       ├── sandbox3d-physics.js        # cannon-es rigid-body physics world for the 3D Studio
 │       ├── sandbox3d-mcu-runtime.js    # ESP32/Arduino firmware presets & runtime for the 3D Studio
 │       ├── sandbox3d-circuit-import.js # Imports Wokwi bench circuits as 3D hardware models
+│       ├── servo-model.js              # Hobby-servo figures and leg IK shared by the physics benches
 │       ├── sandbox3d-rapier-leg.js     # Rapier single-leg physics with hobby-servo models
-│       ├── sandbox3d-rapier-robot.js   # Rapier four-leg robot, gait controller & test terrains
+│       ├── sandbox3d-mujoco-robot.js   # MuJoCo four-leg robot: MJCF model, part masses, gait controller, UBEC & test terrains
 │       ├── leg-bench-entry.js          # Physics Bench: single-leg view and mode switch
 │       ├── robot-bench-view.js         # Physics Bench full-robot view: 3D, tests & live plots
 │       ├── bench-plot.js               # Shared canvas plots for the Physics Bench

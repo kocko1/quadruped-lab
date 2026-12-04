@@ -651,7 +651,7 @@ function createMainWindow() {
   });
 
   attachInAppLinkGuards(mainWindow);
-  mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+  mainWindow.loadFile(path.join(__dirname, '../renderer/launcher.html'));
 }
 
 const gotLock = app.requestSingleInstanceLock();

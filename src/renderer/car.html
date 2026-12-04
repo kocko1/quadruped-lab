@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quadruped Lab — RC car simulator</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="h-screen overflow-hidden flex flex-col bg-lab-bg text-lab-fg antialiased">
+  <header id="studioTopBar" class="h-11 shrink-0 bg-lab-surface border-b border-lab-border px-3 flex items-center justify-between gap-3 select-none">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <span class="font-bold text-sm text-white tracking-tight">Quadruped Lab</span>
+      <span class="text-slate-600 text-xs">/</span>
+      <span class="font-mono text-[11px] text-amber-300 truncate">RC car simulator</span>
+    </div>
+    <div class="flex items-center gap-1.5 shrink-0 pr-[136px]">
+      <a href="launcher.html?pick=1" title="Switch robot (dog or RC car)" class="px-2.5 py-1 rounded-lg bg-lab-inset border border-lab-border hover:border-sky-400/50 text-[11px] font-mono text-lab-muted hover:text-white">Robots</a>
+      <a href="index.html" title="Open the robot dog lab" class="px-2.5 py-1 rounded-lg bg-lab-inset border border-lab-border hover:border-sky-400/50 text-[11px] font-mono text-lab-muted hover:text-white">Dog lab</a>
+    </div>
+  </header>
+  <main id="carApp" class="flex-1 overflow-auto"></main>
+  <script src="./vendor/car-sim.js"></script>
+</body>
+</html>

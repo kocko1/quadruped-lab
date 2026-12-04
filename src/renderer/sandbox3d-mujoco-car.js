@@ -1,0 +1,576 @@
+// RC car on MuJoCo.
+//
+// A chassis on four sprung wheels: each corner has a suspension slider, the front corners
+// a steering knuckle, and every wheel spins on its own axle. The drive motor turns the
+// driven wheels through an open differential (equal torque to each), the steering is a
+// position servo, and the ESC, battery and the firmware's sensors are modelled too:
+//
+//   motor   torque = stall * (throttle - wheelSpeed / freeSpeed), scaled by battery voltage
+//   ESC     current limit, proportional brake when the throttle is reversed, light drag brake
+//   battery LiPo with internal resistance, so the voltage sags under load and drops as it drains
+//   ToF     VL53L0X-style range sensors on the front bumper: 2 m range, ~30 Hz, a little noise
+//
+// A small autopilot plays the part of the ESP32 firmware: it reads the three ToF sensors,
+// slows down and steers toward open space, and backs out when it gets boxed in.
+//
+// Frames: X forward, Y up, Z right (right-handed); gravity along -Y. Units are SI.
+// No DOM code, so it runs the same in the app and in Node.
+
+import { clamp, rotateVec, SERVO_SPECS } from './servo-model.js';
+import { initMujoco } from './sandbox3d-mujoco-robot.js';
+
+export { initMujoco };
+
+export const PHYSICS_DT = 0.001;
+const MAX_STEPS_PER_CALL = 60;
+const CONTROL_DT = 0.02;             // firmware loop: 50 Hz
+const TOF_DT = 0.033;                // VL53L0X default timing budget
+const TOF_RANGE_M = 2.0;
+const TOF_NOISE = 0.015;             // ~1.5 % range noise
+const STEER_MAX = 0.45;              // rad at the wheels (~26 deg)
+const MAX_SPEED_FOR_DIVERGE = 40;    // m/s: nothing here goes this fast unless the solver blew up
+
+let mj = null;
+export async function initCarPhysics(loaderOpts) {
+  mj = await initMujoco(loaderOpts);
+  return mj;
+}
+
+// Drive motors as seen at the wheels (after the gearbox), at ratedV.
+export const MOTORS = {
+  brushed130: { label: '130 brushed (toy)', ratedV: 7.4, stallNm: 0.45, freeRadS: 60, stallA: 6, noLoadA: 0.3, escMaxA: 10 },
+  brushed370: { label: '370 brushed, geared', ratedV: 7.4, stallNm: 1.6, freeRadS: 110, stallA: 20, noLoadA: 0.6, escMaxA: 20 },
+  brushless3650: { label: '3650 brushless 3900 kV', ratedV: 7.4, stallNm: 3.5, freeRadS: 260, stallA: 120, noLoadA: 1.2, escMaxA: 60 }
+};
+
+export const BATTERIES = {
+  lipo2s: { label: '2S LiPo 2200 mAh', cells: 2, capacityAh: 2.2, rOhm: 0.03 },
+  lipo3s: { label: '3S LiPo 2200 mAh', cells: 3, capacityAh: 2.2, rOhm: 0.045 }
+};
+
+export const COURSES = {
+  arena: { label: 'Obstacle arena' },
+  slalom: { label: 'Slalom' },
+  ramp: { label: 'Ramp and jump' },
+  rough: { label: 'Rough ground' }
+};
+
+// ToF sensors on the front bumper: yaw is positive to the left.
+export const TOF_SENSORS = [
+  { id: 'left', label: 'Left', yaw: 0.52, z: -0.05 },
+  { id: 'center', label: 'Centre', yaw: 0, z: 0 },
+  { id: 'right', label: 'Right', yaw: -0.52, z: 0.05 }
+];
+
+const WHEELS = [
+  { id: 'FL', front: true, sz: -1 },
+  { id: 'FR', front: true, sz: 1 },
+  { id: 'RL', front: false, sz: -1 },
+  { id: 'RR', front: false, sz: 1 }
+];
+
+const f = (v) => (Math.abs(v) < 1e-9 ? '0' : Number(v.toFixed(6)).toString());
+const v3 = (x, y, z) => `${f(x)} ${f(y)} ${f(z)}`;
+
+function enumValue(e) {
+  return typeof e === 'object' && e !== null && 'value' in e ? e.value : e;
+}
+
+// Cell voltage from state of charge: a simple LiPo discharge curve (4.2 V full, 3.3 V empty).
+function cellVoltage(soc) {
+  const s = clamp(soc, 0, 1);
+  if (s > 0.9) return 4.05 + (s - 0.9) * 1.5;
+  if (s > 0.2) return 3.7 + (s - 0.2) * 0.5;
+  return 3.3 + s * 2.0;
+}
+
+// Deterministic pseudo-random numbers, so a course looks the same every run.
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function buildCourse(course) {
+  const boxes = [];      // { cx, cy, cz, hx, hy, hz, rotZ, rotY, kind }
+  const cyls = [];       // { cx, cz, r, hy, kind }
+  const wall = (cx, cz, hx, hz) => boxes.push({ cx, cy: 0.1, cz, hx, hy: 0.1, hz, rotZ: 0, rotY: 0, kind: 'wall' });
+  if (course === 'arena') {
+    const half = 3;
+    wall(0, -half, half, 0.05);
+    wall(0, half, half, 0.05);
+    wall(-half, 0, 0.05, half);
+    wall(half, 0, 0.05, half);
+    const r = rng(7);
+    for (let i = 0; i < 14; i++) {
+      const cx = -2.4 + r() * 4.8;
+      const cz = -2.4 + r() * 4.8;
+      if (Math.hypot(cx, cz) < 0.8) continue;   // keep the start clear
+      const hx = 0.08 + r() * 0.18;
+      const hz = 0.08 + r() * 0.18;
+      boxes.push({ cx, cy: 0.1, cz, hx, hy: 0.1, hz, rotZ: 0, rotY: r() * Math.PI, kind: 'block' });
+    }
+  } else if (course === 'slalom') {
+    wall(4, -0.9, 5.5, 0.05);
+    wall(4, 0.9, 5.5, 0.05);
+    wall(-1.5, 0, 0.05, 0.9);
+    wall(9.5, 0, 0.05, 0.9);
+    for (let i = 0; i < 7; i++) cyls.push({ cx: 1.2 + i * 1.1, cz: i % 2 ? 0.3 : -0.3, r: 0.06, hy: 0.12, kind: 'cone' });
+  } else if (course === 'ramp') {
+    const ang = (14 * Math.PI) / 180;
+    const len = 0.7;
+    const thick = 0.02;
+    // Table-top: up-ramp, a flat top, a ramp down. Fast enough, the car jumps the top.
+    const x0 = 1.2;
+    const run = len * Math.cos(ang);
+    const top = len * Math.sin(ang);
+    const table = 0.8;
+    boxes.push({ cx: x0 + run / 2, cy: top / 2 - thick, cz: 0, hx: len / 2, hy: thick, hz: 0.4, rotZ: ang, rotY: 0, kind: 'ramp' });
+    boxes.push({ cx: x0 + run + table / 2, cy: top / 2, cz: 0, hx: table / 2, hy: top / 2, hz: 0.4, rotZ: 0, rotY: 0, kind: 'table' });
+    boxes.push({ cx: x0 + run + table + run / 2, cy: top / 2 - thick, cz: 0, hx: len / 2, hy: thick, hz: 0.4, rotZ: -ang, rotY: 0, kind: 'ramp' });
+  } else if (course === 'rough') {
+    const r = rng(11);
+    for (let i = 0; i < 90; i++) {
+      const cx = 0.6 + r() * 8;
+      const cz = -1.2 + r() * 2.4;
+      const h = 0.006 + r() * 0.018;
+      boxes.push({ cx, cy: h / 2, cz, hx: 0.04 + r() * 0.08, hy: h / 2, hz: 0.04 + r() * 0.08, rotZ: 0, rotY: r() * Math.PI, kind: 'bump' });
+    }
+  }
+  return { boxes, cyls };
+}
+
+/**
+ * opts: { motorId, batteryId, drive: '4wd'|'rwd', course, tireFriction }
+ * Call `await initCarPhysics()` once before this.
+ */
+export function createCar(opts = {}) {
+  if (!mj) throw new Error('MuJoCo is not loaded yet: await initCarPhysics() first');
+  const motor = MOTORS[opts.motorId] || MOTORS.brushed370;
+  const battery = BATTERIES[opts.batteryId] || BATTERIES.lipo2s;
+  const drive = opts.drive === 'rwd' ? 'rwd' : '4wd';
+  const course = COURSES[opts.course] ? opts.course : 'arena';
+  const steerServo = SERVO_SPECS.ds3218;
+  const tireMu = Number(opts.tireFriction) || 1.0;
+
+  // 1/10-scale-ish short car
+  const wheelbase = 0.26;
+  const track = 0.2;
+  const wheelR = 0.045;
+  const wheelW = 0.032;
+  const chassis = { hx: 0.17, hy: 0.02, hz: 0.075 };
+  const rideY = wheelR + 0.012;          // chassis centre height at rest, roughly
+  const suspTravel = 0.025;
+  const chassisMass = 0.9;               // frame, shell, ESC, ESP32, servo
+  const batteryMass = 0.14;
+  const wheelMass = 0.05;
+  const springK = 600;                   // N/m per corner
+  const springC = 12;                    // N*s/m per corner
+  const motorArmature = 2.5e-4;          // rotor inertia reflected to one wheel
+
+  const { boxes, cyls } = buildCourse(course);
+  const startX = course === 'slalom' ? -0.8 : course === 'arena' ? 0 : -0.8;
+  const STATIC = 'contype="1" conaffinity="2"';
+  const CAR = 'contype="2" conaffinity="1"';
+
+  const courseXml = [
+    `<geom name="floor" type="plane" size="30 30 0.1" zaxis="0 1 0" friction="${f(tireMu)} 0.01 0.001" ${STATIC} rgba="0.3 0.3 0.3 1"/>`,
+    ...boxes.map(b => {
+      // Rotations: rotZ tilts a ramp (nose up), rotY spins a block about the vertical
+      const euler = `${f(0)} ${f(b.rotY || 0)} ${f(b.rotZ || 0)}`;
+      return `<geom type="box" size="${v3(b.hx, b.hy, b.hz)}" pos="${v3(b.cx, b.cy, b.cz)}" euler="${euler}" friction="${f(tireMu)} 0.01 0.001" ${STATIC}/>`;
+    }),
+    ...cyls.map(c => `<geom type="cylinder" size="${f(c.r)} ${f(c.hy)}" pos="${v3(c.cx, c.hy, c.cz)}" zaxis="0 1 0" ${STATIC}/>`)
+  ].join('\n    ');
+
+  const wheelXml = WHEELS.map((w) => {
+    const x = (w.front ? 1 : -1) * wheelbase / 2;
+    const z = w.sz * track / 2;
+    const wheelBody = `
+          <body name="${w.id}_wheel">
+            <joint name="${w.id}_spin" type="hinge" axis="0 0 -1" damping="0.0005" armature="${f(motorArmature)}" limited="false"/>
+            <geom name="${w.id}_tire" type="cylinder" size="${f(wheelR)} ${f(wheelW / 2)}" mass="${f(wheelMass)}" friction="${f(tireMu)} 0.01 0.001" condim="4" ${CAR}/>
+          </body>`;
+    const inner = w.front
+      ? `
+        <body name="${w.id}_knuckle">
+          <joint name="${w.id}_steer" type="hinge" axis="0 1 0" range="${f(-STEER_MAX)} ${f(STEER_MAX)}" damping="0.08" armature="0.0005"/>
+          <geom type="sphere" size="0.006" mass="0.01" contype="0" conaffinity="0"/>${wheelBody}
+        </body>`
+      : wheelBody;
+    return `
+      <body name="${w.id}_corner" pos="${v3(x, wheelR - rideY, z)}">
+        <joint name="${w.id}_susp" type="slide" axis="0 1 0" range="${f(-suspTravel)} ${f(suspTravel)}" stiffness="${f(springK)}" springref="${f(-0.006)}" damping="${f(springC)}" armature="0.01"/>
+        <geom type="sphere" size="0.006" mass="0.02" contype="0" conaffinity="0"/>${inner}
+      </body>`;
+  }).join('');
+
+  const tofXml = TOF_SENSORS.map(s =>
+    `<site name="tof_${s.id}" pos="${v3(chassis.hx, 0.01, s.z)}" euler="0 ${f(s.yaw)} 0" size="0.006"/>`
+  ).join('\n      ');
+
+  const driven = drive === '4wd' ? WHEELS.map(w => w.id) : ['RL', 'RR'];
+  const xml = `<mujoco model="rc_car">
+  <compiler angle="radian" inertiafromgeom="true"/>
+  <option timestep="${PHYSICS_DT}" gravity="0 -9.81 0" integrator="implicitfast" cone="elliptic"/>
+  <default>
+    <geom solref="0.005 1" solimp="0.9 0.97 0.001" density="0"/>
+    <joint limited="true"/>
+  </default>
+  <worldbody>
+    ${courseXml}
+    <body name="car" pos="${v3(startX, rideY + 0.01, 0)}">
+      <freejoint name="root"/>
+      <geom name="chassis" type="box" size="${v3(chassis.hx, chassis.hy, chassis.hz)}" mass="${f(chassisMass)}" ${CAR}/>
+      <geom name="battery" type="box" size="0.07 0.012 0.022" pos="0 0.028 0" mass="${f(batteryMass)}" ${CAR}/>
+      <site name="imu" pos="0 0.02 0" size="0.004"/>
+      ${tofXml}${wheelXml}
+    </body>
+  </worldbody>
+  <actuator>
+    ${driven.map(id => `<motor name="${id}_drive" joint="${id}_spin" gear="1"/>`).join('\n    ')}
+    <position name="FL_servo" joint="FL_steer" kp="12" forcerange="${f(-steerServo.stallNm)} ${f(steerServo.stallNm)}" forcelimited="true"/>
+    <position name="FR_servo" joint="FR_steer" kp="12" forcerange="${f(-steerServo.stallNm)} ${f(steerServo.stallNm)}" forcelimited="true"/>
+  </actuator>
+  <sensor>
+    <framequat name="imu_quat" objtype="site" objname="imu"/>
+    <gyro name="imu_gyro" site="imu"/>
+    <velocimeter name="imu_vel" site="imu"/>
+  </sensor>
+</mujoco>`;
+
+  const model = mj.MjModel.from_xml_string(xml);
+  const data = new mj.MjData(model);
+  const OBJ_BODY = enumValue(mj.mjtObj.mjOBJ_BODY);
+  const OBJ_JOINT = enumValue(mj.mjtObj.mjOBJ_JOINT);
+  const OBJ_SITE = enumValue(mj.mjtObj.mjOBJ_SITE);
+  const OBJ_ACT = enumValue(mj.mjtObj.mjOBJ_ACTUATOR);
+  const bodyId = (n) => mj.mj_name2id(model, OBJ_BODY, n);
+  const carId = bodyId('car');
+  const jnt = (n) => {
+    const id = mj.mj_name2id(model, OBJ_JOINT, n);
+    return { q: model.jnt_qposadr[id], d: model.jnt_dofadr[id] };
+  };
+  const wheels = WHEELS.map(w => ({
+    ...w,
+    body: bodyId(`${w.id}_wheel`),
+    spin: jnt(`${w.id}_spin`),
+    susp: jnt(`${w.id}_susp`),
+    steer: w.front ? jnt(`${w.id}_steer`) : null,
+    act: driven.includes(w.id) ? mj.mj_name2id(model, OBJ_ACT, `${w.id}_drive`) : -1
+  }));
+  const steerActs = [mj.mj_name2id(model, OBJ_ACT, 'FL_servo'), mj.mj_name2id(model, OBJ_ACT, 'FR_servo')];
+  const tofSites = TOF_SENSORS.map(s => mj.mj_name2id(model, OBJ_SITE, `tof_${s.id}`));
+  mj.mj_forward(model, data);
+  const totalMassKg = model.body_subtreemass[carId];
+
+  // ---- State ----
+  const ctrl = {
+    throttle: 0,        // -1..1, what the driver or autopilot asks for
+    steer: 0,           // -1..1, positive = left
+    autopilot: false,
+    maxThrottle: 0.6,   // the firmware's speed limit
+    steerCmd: 0,        // rad, the servo's current target (rate limited)
+    escThrottle: 0,
+    ctrlAccum: 0,
+    tofAccum: 0,
+    apMode: 'cruise',   // autopilot: cruise | reverse | turn
+    apTimer: 0,
+    apSide: 1,          // +1 = escape to the left, -1 = to the right
+    stuckTime: 0
+  };
+  const noise = rng(3);
+  const tof = TOF_SENSORS.map(() => TOF_RANGE_M);
+  let simTime = 0;
+  let accum = 0;
+  let soc = 1;
+  let batteryV = battery.cells * cellVoltage(1);
+  let currentA = 0;
+  let peakA = 0;
+  let mAhUsed = 0;
+  let motorTorque = 0;
+  let odometer = 0;
+  let collisions = 0;
+  let wasTouchingObstacle = false;
+  let tiresDown = 4;
+  const tireGeoms = new Set(WHEELS.map(w => mj.mj_name2id(model, enumValue(mj.mjtObj.mjOBJ_GEOM), `${w.id}_tire`)));
+  let diverged = false;
+  const pnt = new Float64Array(3);
+  const vec = new Float64Array(3);
+  const geomId = new Int32Array(1);
+
+  function readTof() {
+    const sx = data.site_xpos;
+    const sm = data.site_xmat;
+    for (let i = 0; i < tofSites.length; i++) {
+      const s = tofSites[i];
+      pnt[0] = sx[3 * s]; pnt[1] = sx[3 * s + 1]; pnt[2] = sx[3 * s + 2];
+      vec[0] = sm[9 * s]; vec[1] = sm[9 * s + 3]; vec[2] = sm[9 * s + 6];
+      let dist = -1;
+      try {
+        dist = mj.mj_ray(model, data, pnt, vec, null, true, carId, geomId, null);
+      } catch (err) {
+        dist = -1;
+      }
+      const real = dist >= 0 && dist < TOF_RANGE_M ? dist : TOF_RANGE_M;
+      tof[i] = real >= TOF_RANGE_M ? TOF_RANGE_M : clamp(real * (1 + (noise() - 0.5) * 2 * TOF_NOISE), 0.02, TOF_RANGE_M);
+    }
+  }
+
+  // The firmware's obstacle avoidance: steer toward the more open side, slow down when
+  // something is close in front, and back out when it is boxed in.
+  function autopilotStep(speed) {
+    const [l, c, r] = tof;
+    if (ctrl.apMode === 'reverse') {
+      // Reversing with the wheels turned swings the nose toward the open side
+      ctrl.apTimer -= CONTROL_DT;
+      ctrl.throttle = -0.5;
+      ctrl.steer = -ctrl.apSide;
+      ctrl.stuckTime = Math.abs(speed) < 0.03 ? ctrl.stuckTime + CONTROL_DT : 0;
+      if (ctrl.apTimer <= 0 || ctrl.stuckTime > 0.35) {
+        ctrl.apMode = 'turn';
+        ctrl.apTimer = 0.6;
+        ctrl.stuckTime = 0;
+      }
+      return;
+    }
+    if (ctrl.apMode === 'turn') {
+      // Pull away at full lock toward the open side before trusting the sensors again
+      ctrl.apTimer -= CONTROL_DT;
+      ctrl.throttle = 0.35;
+      ctrl.steer = ctrl.apSide;
+      if (c < 0.07) {
+        ctrl.apMode = 'reverse';
+        ctrl.apTimer = 0.7;
+      } else if (ctrl.apTimer <= 0) {
+        ctrl.apMode = 'cruise';
+      }
+      return;
+    }
+    const blocked = c < 0.22 || l < 0.12 || r < 0.12;
+    ctrl.stuckTime = Math.abs(speed) < 0.05 && ctrl.throttle > 0.1 ? ctrl.stuckTime + CONTROL_DT : 0;
+    if (blocked || ctrl.stuckTime > 0.8) {
+      ctrl.apMode = 'reverse';
+      ctrl.apTimer = 0.7;
+      ctrl.stuckTime = 0;
+      ctrl.apSide = l >= r ? 1 : -1;
+      return;
+    }
+    const open = (l - r) / TOF_RANGE_M;                 // + = more room on the left
+    const urgency = clamp((1.0 - c) / 0.8, 0, 1);       // 0 far away, 1 close in front
+    let steer = 1.6 * open;
+    if (urgency > 0) steer += (l >= r ? 1 : -1) * urgency * 1.2;
+    ctrl.steer = clamp(steer, -1, 1);
+    ctrl.throttle = ctrl.maxThrottle * (1 - 0.65 * urgency);
+  }
+
+  function controlStep() {
+    const v = carSpeed();
+    if (ctrl.autopilot) autopilotStep(v);
+    // Steering servo: DS3218 at ~0.14 s per 60 deg, with a 1:1 linkage to the knuckles
+    const target = clamp(ctrl.steer, -1, 1) * STEER_MAX;
+    const maxStep = (Math.PI / 3 / 0.14) * CONTROL_DT;
+    ctrl.steerCmd += clamp(target - ctrl.steerCmd, -maxStep, maxStep);
+    const lim = ctrl.autopilot ? 1 : ctrl.maxThrottle / 0.6;
+    ctrl.escThrottle = clamp(ctrl.throttle * Math.min(1, lim), -1, 1);
+  }
+
+  function carSpeed() {
+    const q = carQuat();
+    const v = data.qvel;
+    const local = rotateVec({ w: q.w, x: -q.x, y: -q.y, z: -q.z }, { x: v[0], y: v[1], z: v[2] });
+    return local.x;
+  }
+
+  function carQuat() {
+    const qp = data.qpos;
+    return { w: qp[3], x: qp[4], y: qp[5], z: qp[6] };
+  }
+
+  function driveStep() {
+    const qvel = data.qvel;
+    const ctrlArr = data.ctrl;
+    const vs = clamp(batteryV / motor.ratedV, 0.3, 1.8);
+    const stall = motor.stallNm * vs;
+    const free = motor.freeRadS * vs;
+    const drivenWheels = wheels.filter(w => w.act >= 0);
+    let wAvg = 0;
+    drivenWheels.forEach(w => { wAvg += qvel[w.spin.d]; });
+    wAvg /= drivenWheels.length;
+    const thr = ctrl.escThrottle;
+    let torque;
+    let amps;
+    if (Math.abs(thr) < 0.02) {
+      // Neutral: light drag brake
+      torque = -0.004 * wAvg;
+      amps = 0;
+    } else if (thr * wAvg < 0 && Math.abs(wAvg) > 1.5) {
+      // Throttle against the motion: the ESC brakes instead of reversing
+      torque = -Math.sign(wAvg) * Math.abs(thr) * stall * 0.6;
+      amps = 0;
+    } else {
+      torque = stall * (thr - wAvg / free);
+      torque = clamp(torque, -stall, stall);
+      amps = motor.noLoadA + motor.stallA * vs * Math.abs(torque) / Math.max(1e-6, stall);
+      if (amps > motor.escMaxA) {
+        torque *= motor.escMaxA / amps;
+        amps = motor.escMaxA;
+      }
+    }
+    motorTorque = torque;
+    drivenWheels.forEach(w => { ctrlArr[w.act] = torque / drivenWheels.length; });
+    ctrlArr[steerActs[0]] = ctrl.steerCmd;
+    ctrlArr[steerActs[1]] = ctrl.steerCmd;
+
+    // Battery: servo + electronics draw on top of the motor
+    currentA = amps + 0.25 + Math.abs(ctrl.steerCmd - data.qpos[wheels[0].steer.q]) * 2;
+    mAhUsed += (currentA * PHYSICS_DT * 1000) / 3600;
+    soc = clamp(1 - mAhUsed / (battery.capacityAh * 1000), 0, 1);
+    const target = battery.cells * cellVoltage(soc) - battery.rOhm * currentA;
+    batteryV += (target - batteryV) * 0.05;
+  }
+
+  function physicsStep() {
+    ctrl.ctrlAccum += PHYSICS_DT;
+    if (ctrl.ctrlAccum >= CONTROL_DT - 1e-9) {
+      ctrl.ctrlAccum -= CONTROL_DT;
+      controlStep();
+    }
+    ctrl.tofAccum += PHYSICS_DT;
+    if (ctrl.tofAccum >= TOF_DT - 1e-9) {
+      ctrl.tofAccum -= TOF_DT;
+      readTof();
+    }
+    driveStep();
+    mj.mj_step(model, data);
+    simTime += PHYSICS_DT;
+    const v = data.qvel;
+    const sp = Math.hypot(v[0], v[1], v[2]);
+    odometer += Math.hypot(v[0], v[2]) * PHYSICS_DT;
+    if (!Number.isFinite(sp) || sp > MAX_SPEED_FOR_DIVERGE) diverged = true;
+  }
+
+  function countCollisions() {
+    // A new chassis contact with a static obstacle counts as a hit
+    let touching = false;
+    const down = new Set();
+    const n = data.ncon;
+    for (let i = 0; i < n; i++) {
+      const c = data.contact.get ? data.contact.get(i) : data.contact[i];
+      if (!c) continue;
+      const b1 = model.geom_bodyid[c.geom1];
+      const b2 = model.geom_bodyid[c.geom2];
+      const g1 = c.geom1;
+      const g2 = c.geom2;
+      if ((b1 === carId && b2 === 0 && g2 !== 0) || (b2 === carId && b1 === 0 && g1 !== 0)) touching = true;
+      if (tireGeoms.has(g1)) down.add(g1);
+      if (tireGeoms.has(g2)) down.add(g2);
+    }
+    if (touching && !wasTouchingObstacle) collisions++;
+    wasTouchingObstacle = touching;
+    tiresDown = down.size;
+  }
+
+  function step(dt) {
+    if (diverged) return 0;
+    accum += Math.max(0, dt);
+    let n = 0;
+    while (accum >= PHYSICS_DT && n < MAX_STEPS_PER_CALL) {
+      physicsStep();
+      accum -= PHYSICS_DT;
+      n++;
+    }
+    if (n >= MAX_STEPS_PER_CALL) accum = 0;
+    if (n > 0) countCollisions();
+    return n;
+  }
+
+  function pose(id) {
+    const x = data.xpos;
+    const q = data.xquat;
+    return { x: x[3 * id], y: x[3 * id + 1], z: x[3 * id + 2], qw: q[4 * id], qx: q[4 * id + 1], qy: q[4 * id + 2], qz: q[4 * id + 3] };
+  }
+
+  function getState() {
+    const q = carQuat();
+    const fw = rotateVec(q, { x: 1, y: 0, z: 0 });
+    const up = rotateVec(q, { x: 0, y: 1, z: 0 });
+    const r2d = 180 / Math.PI;
+    const qpos = data.qpos;
+    const speed = carSpeed();
+    peakA = Math.max(peakA, currentA);
+    const sx = data.site_xpos;
+    const sm = data.site_xmat;
+    return {
+      t: simTime,
+      speedMs: speed,
+      speedKmh: speed * 3.6,
+      pos: { x: qpos[0], y: qpos[1], z: qpos[2] },
+      headingDeg: Math.atan2(-fw.z, fw.x) * r2d,
+      pitchDeg: Math.asin(clamp(fw.y, -1, 1)) * r2d,
+      rollDeg: Math.asin(clamp(-rotateVec(q, { x: 0, y: 0, z: 1 }).y, -1, 1)) * r2d,
+      upsideDown: up.y < 0.2,
+      airborne: tiresDown === 0,
+      tiresDown,
+      steerDeg: qpos[wheels[0].steer.q] * r2d,
+      throttle: ctrl.escThrottle,
+      motorTorqueNm: motorTorque,
+      currentA,
+      peakA,
+      batteryV,
+      batteryPct: soc * 100,
+      mAhUsed,
+      odometerM: odometer,
+      collisions,
+      autopilot: ctrl.autopilot,
+      backingOut: ctrl.autopilot && ctrl.apMode === 'reverse',
+      autopilotMode: ctrl.autopilot ? ctrl.apMode : 'off',
+      diverged,
+      tof: TOF_SENSORS.map((s, i) => {
+        const site = tofSites[i];
+        return {
+          id: s.id, label: s.label, distM: tof[i], inRange: tof[i] < TOF_RANGE_M,
+          from: { x: sx[3 * site], y: sx[3 * site + 1], z: sx[3 * site + 2] },
+          dir: { x: sm[9 * site], y: sm[9 * site + 3], z: sm[9 * site + 6] }
+        };
+      }),
+      suspensionMm: wheels.map(w => qpos[w.susp.q] * 1000),
+      poses: {
+        car: pose(carId),
+        wheels: wheels.map(w => pose(w.body))
+      }
+    };
+  }
+
+  let disposed = false;
+  return {
+    geometry: {
+      wheelbase, track, wheelR, wheelW, chassis, totalMassKg, course, boxes, cyls, drive,
+      motor, battery, tofRangeM: TOF_RANGE_M, steerMaxDeg: STEER_MAX * 180 / Math.PI
+    },
+    setDrive({ throttle, steer, autopilot, maxThrottle } = {}) {
+      if (throttle !== undefined) ctrl.throttle = clamp(Number(throttle) || 0, -1, 1);
+      if (steer !== undefined) ctrl.steer = clamp(Number(steer) || 0, -1, 1);
+      if (maxThrottle !== undefined) ctrl.maxThrottle = clamp(Number(maxThrottle) || 0.6, 0.1, 1);
+      if (autopilot !== undefined) {
+        const on = Boolean(autopilot);
+        if (on !== ctrl.autopilot) {
+          ctrl.autopilot = on;
+          ctrl.apMode = 'cruise';
+          if (!on) { ctrl.throttle = 0; ctrl.steer = 0; }
+        }
+      }
+    },
+    step,
+    getState,
+    xml,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      data.delete();
+      model.delete();
+    }
+  };
+}

@@ -1,4 +1,4 @@
-// Physics Bench: one physical leg on a test stand, or the full four-leg robot (Rapier).
+// Physics Bench: the full four-leg robot (MuJoCo), or one physical leg on a test stand (Rapier).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
@@ -10,6 +10,8 @@ import {
 } from './sandbox3d-rapier-leg.js';
 import { drawPlot as plotSeries, esc } from './bench-plot.js';
 import { mountRobotView } from './robot-bench-view.js';
+
+export { mountRobotView };
 
 const PLOT_SECONDS = 6;
 const PLOT_COLORS = {
@@ -407,7 +409,7 @@ export function mountLegBench(hostEl) {
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 class="text-sm font-semibold text-lab-fg">Physics Bench</h2>
-          <p class="text-[11px] text-lab-muted">Rapier rigid-body physics with hobby-servo models: torque-speed curve, supply voltage, deadband and gear lash.</p>
+          <p data-pb="engine" class="text-[11px] text-lab-muted"></p>
         </div>
         <div class="flex gap-1 rounded-lg border border-lab-border p-1">
           <button type="button" data-mode="robot" class="ui-btn px-3 py-1 text-xs">Full robot</button>
@@ -424,6 +426,9 @@ export function mountLegBench(hostEl) {
     if (current) current.dispose();
     mode = next;
     current = next === 'robot' ? mountRobotView(bodyEl) : mountSingleLegView(bodyEl);
+    hostEl.querySelector('[data-pb="engine"]').textContent = next === 'robot'
+      ? 'MuJoCo physics with hobby-servo models: torque-speed curve, supply voltage, deadband, gear lash and gearbox inertia.'
+      : 'Rapier rigid-body physics with hobby-servo models: torque-speed curve, supply voltage, deadband and gear lash.';
     hostEl.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('ui-btn-active', b.dataset.mode === mode));
   }
   hostEl.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => show(b.dataset.mode)));

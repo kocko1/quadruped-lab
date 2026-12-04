@@ -1,8 +1,8 @@
-// Physics Bench, full robot: the four-leg Rapier robot walking on test terrain.
+// Physics Bench, full robot: the four-leg MuJoCo robot walking on test terrain.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { loadMujocoInPage } from './mujoco-loader.js';
 import {
-  initRapier,
   createRobot,
   createRobotScenario,
   ROBOT_SCENARIOS,
@@ -10,8 +10,11 @@ import {
   GAITS,
   SERVO_SPECS,
   SHOVE_N,
-  SHOVE_S
-} from './sandbox3d-rapier-robot.js';
+  SHOVE_S,
+  DEFAULT_PAYLOAD,
+  UBEC_RATINGS,
+  DEFAULT_UBEC_A
+} from './sandbox3d-mujoco-robot.js';
 import { drawPlot, esc } from './bench-plot.js';
 
 const PLOT_SECONDS = 8;
@@ -20,19 +23,55 @@ const LEG_IDS = ['FL', 'FR', 'RL', 'RR'];
 const VIEW_X = [-0.4, 1.6];        // m: terrain drawn in this window
 const VIEW_Z = 0.35;
 const VIEW_DEPTH = 0.03;           // m: slabs drawn this thick below their top
+const UBEC_JUMPERS = [5.0, 6.0, 7.4];
+const PART_COLORS = {
+  battery: 0xef4444, gyro_stabilizer: 0xa78bfa, esp32cam: 0x22d3ee, ubec: 0xf97316, pca9685: 0x3b82f6,
+  mpu6050: 0x34d399, hcsr04: 0x60a5fa, esp32: 0x2563eb, cap: 0x64748b, switch: 0xfbbf24, mini360: 0xf472b6
+};
 
-export function mountRobotView(hostEl) {
+const loadPhysics = loadMujocoInPage;
+
+// The robot as laid out in the 3D Studio: live while the Studio is open, otherwise as it
+// was when the Studio last closed.
+function studioConfig() {
+  const api = window.quadrupedSandbox3DApi;
+  try {
+    if (api && typeof api.getPhysicsRobotConfig === 'function') return api.getPhysicsRobotConfig();
+    const saved = localStorage.getItem('quadruped_lab_3d_physics_robot_v1');
+    return saved ? JSON.parse(saved) : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+/**
+ * opts: { robot } presets the robot (frame, servos, parts, UBEC jumper) the way the 3D Studio's
+ * getPhysicsRobotConfig() returns it; { terrain, scenario } pick the first test.
+ */
+export function mountRobotView(hostEl, opts = {}) {
   const cfg = {
     servoId: 'mg996r',
     supplyV: 6.0,
-    bodyMassKg: 0.45,
     l1Mm: 55,
     l2Mm: 60,
-    terrain: 'flat',
-    scenario: 'trot',
+    pwmHz: 50,
+    ubecMaxA: DEFAULT_UBEC_A,
+    layout: 'default',
+    terrain: TERRAINS[opts.terrain] ? opts.terrain : 'flat',
+    scenario: ROBOT_SCENARIOS.some(s => s.id === opts.scenario) ? opts.scenario : 'trot',
     timeScale: 1
   };
-  const live = { speed: DEFAULT_SPEED_MM_S.trot / 1000, turn: 0, level: true };
+  // Frame and part data of the Studio layout; refreshed from the Studio on every restart
+  let studio = opts.robot || null;
+  if (studio) {
+    if (SERVO_SPECS[studio.servoId]) cfg.servoId = studio.servoId;
+    if (UBEC_JUMPERS.includes(Number(studio.supplyV))) cfg.supplyV = Number(studio.supplyV);
+    if (Number(studio.ubecMaxA)) cfg.ubecMaxA = Number(studio.ubecMaxA);
+    if (Number(studio.l1Mm)) cfg.l1Mm = Number(studio.l1Mm);
+    if (Number(studio.l2Mm)) cfg.l2Mm = Number(studio.l2Mm);
+    cfg.layout = 'studio';
+  }
+  const live = { speed: (DEFAULT_SPEED_MM_S[cfg.scenario] || DEFAULT_SPEED_MM_S.trot) / 1000, turn: 0, level: true, comTrim: true };
 
   const sel = 'rounded-md bg-lab-inset border border-lab-border px-2 py-1 text-lab-fg';
   hostEl.innerHTML = `
@@ -58,11 +97,28 @@ export function mountRobotView(hostEl) {
               ${Object.entries(SERVO_SPECS).map(([id, s]) => `<option value="${id}">${esc(s.label)}</option>`).join('')}
             </select>
           </label>
-          <label class="flex flex-col gap-1 text-lab-muted">Servo supply (V)
-            <input data-live="supplyV" type="number" min="4" max="8.4" step="0.1" class="${sel}">
+          <label class="flex flex-col gap-1 text-lab-muted">UBEC rating
+            <select data-cfg="ubecMaxA" class="${sel}">
+              ${[...new Set([...UBEC_RATINGS.map(u => u.amps), cfg.ubecMaxA])].sort((a, b) => a - b).map(a => `<option value="${a}">${a} A continuous</option>`).join('')}
+            </select>
           </label>
-          <label class="flex flex-col gap-1 text-lab-muted">Body + electronics (kg)
-            <input data-cfg="bodyMassKg" type="number" min="0.15" max="2" step="0.05" class="${sel}">
+          <label class="flex flex-col gap-1 text-lab-muted">UBEC jumper
+            <select data-live="supplyV" class="${sel}">
+              ${UBEC_JUMPERS.map(v => `<option value="${v}">${v.toFixed(1)} V</option>`).join('')}
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-lab-muted">Parts on the chassis
+            <select data-cfg="layout" class="${sel}">
+              <option value="default">Default layout, no LiDAR</option>
+              <option value="studio">3D Studio layout</option>
+              <option value="none">Bare frame</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-lab-muted">PCA9685 PWM rate
+            <select data-cfg="pwmHz" class="${sel}">
+              <option value="50">50 Hz (analog servos)</option>
+              <option value="200">200 Hz (digital servos)</option>
+            </select>
           </label>
           <label class="flex flex-col gap-1 text-lab-muted">Thigh L1 (mm)
             <input data-cfg="l1Mm" type="number" min="35" max="120" step="1" class="${sel}">
@@ -78,11 +134,16 @@ export function mountRobotView(hostEl) {
           <label class="flex flex-col gap-1">Turn <span data-rb="turnVal" class="font-mono text-lab-fg"></span>
             <input data-live="turn" type="range" min="-60" max="60" step="5">
           </label>
-          <label class="flex items-center gap-2 sm:mt-4">
-            <input data-live="level" type="checkbox"> IMU body leveling
-          </label>
+          <div class="flex flex-col gap-1 sm:mt-1">
+            <label class="flex items-center gap-2">
+              <input data-live="level" type="checkbox"> IMU body leveling
+            </label>
+            <label class="flex items-center gap-2">
+              <input data-live="comTrim" type="checkbox"> Centre-of-mass trim
+            </label>
+          </div>
         </div>
-        <p class="text-[10px] text-lab-muted">Nothing holds the body up but the feet. A 200 Hz gait loop plays the firmware: trot or creep foot paths, leg IK, gyro heading hold and IMU leveling, all blind to the terrain. Speed, turn, leveling and supply voltage change live; other settings restart the test.</p>
+        <p class="text-[10px] text-lab-muted">MuJoCo physics. Nothing holds the body up but the feet. Every part sits at its slot as its own mass, so the centre of mass comes from the real layout. A 200 Hz gait loop plays the firmware: trot or creep foot paths, leg IK, gyro heading hold, IMU leveling from the MPU6050 and centre-of-mass trim, all blind to the terrain. New servo angles go out at the PCA9685's PWM rate, and the servos share one UBEC whose voltage folds back past its rated current. Speed, turn, leveling, trim and the UBEC jumper change live; other settings restart the test.</p>
       </div>
       <div class="flex flex-col gap-2">
         <div data-rb="verdict" class="rounded-xl border border-lab-border bg-lab-inset px-3 py-2 text-xs text-lab-muted">Waiting for physics…</div>
@@ -115,13 +176,15 @@ export function mountRobotView(hostEl) {
   const speedInput = q('[data-live="speed"]');
   const turnInput = q('[data-live="turn"]');
   const levelInput = q('[data-live="level"]');
+  const trimInput = q('[data-live="comTrim"]');
   const supplyInput = q('[data-live="supplyV"]');
 
   function syncLiveInputs() {
     speedInput.value = Math.round(live.speed * 1000);
     turnInput.value = Math.round((live.turn * 180) / Math.PI);
     levelInput.checked = live.level;
-    supplyInput.value = cfg.supplyV;
+    trimInput.checked = live.comTrim;
+    supplyInput.value = String(cfg.supplyV);
     speedValEl.textContent = `${Math.round(live.speed * 1000)} mm/s`;
     turnValEl.textContent = `${Math.round((live.turn * 180) / Math.PI)} °/s`;
   }
@@ -130,13 +193,14 @@ export function mountRobotView(hostEl) {
     el.value = cfg[el.dataset.cfg];
     el.addEventListener('change', () => {
       const key = el.dataset.cfg;
-      cfg[key] = el.type === 'number' ? Number(el.value) : el.value;
+      cfg[key] = el.type === 'number' || key === 'pwmHz' || key === 'ubecMaxA' ? Number(el.value) : el.value;
       restart();
     });
   });
   speedInput.addEventListener('input', () => { live.speed = Number(speedInput.value) / 1000; syncLiveInputs(); });
   turnInput.addEventListener('input', () => { live.turn = (Number(turnInput.value) * Math.PI) / 180; syncLiveInputs(); });
   levelInput.addEventListener('change', () => { live.level = levelInput.checked; });
+  trimInput.addEventListener('change', () => { live.comTrim = trimInput.checked; });
   supplyInput.addEventListener('change', () => {
     cfg.supplyV = Math.min(8.4, Math.max(4, Number(supplyInput.value) || 6));
     if (robot) robot.setSupplyVoltage(cfg.supplyV);
@@ -255,6 +319,22 @@ export function mountRobotView(hostEl) {
     const nose = new THREE.Mesh(new THREE.BoxGeometry(6, H * 0.5, W * 0.5), mat(0xfbbf24));
     nose.position.x = L / 2 + 3;
     bodyMesh.add(nose);
+    // The parts, each at its slot and to size
+    (geom.payload || []).forEach((p) => {
+      const part = new THREE.Mesh(
+        new THREE.BoxGeometry(p.w * 1000, p.h * 1000, p.d * 1000),
+        mat(PART_COLORS[p.id] || 0x94a3b8, { emissive: PART_COLORS[p.id] || 0x94a3b8, emissiveIntensity: 0.15 })
+      );
+      part.position.set(p.x * 1000, p.y * 1000, p.z * 1000);
+      bodyMesh.add(part);
+    });
+    // Centre of mass
+    if (geom.comMm) {
+      const com = new THREE.Mesh(new THREE.SphereGeometry(4, 14, 10), new THREE.MeshBasicMaterial({ color: 0xf43f5e, depthTest: false }));
+      com.renderOrder = 10;
+      com.position.set(geom.comMm.x, geom.comMm.y, geom.comMm.z);
+      bodyMesh.add(com);
+    }
     robotGroup.add(bodyMesh);
     legMeshes = LEG_IDS.map(() => {
       const bracket = new THREE.Group();
@@ -303,28 +383,58 @@ export function mountRobotView(hostEl) {
   let disposed = false;
   let ready = false;
   let run = null;
+  let layoutNote = '';
 
   function restart() {
     if (!ready || disposed) return;
     if (robot) robot.dispose();
-    robot = createRobot({
+    robot = null;
+    const robotOpts = {
       servoId: cfg.servoId,
       supplyV: cfg.supplyV,
-      bodyMassKg: cfg.bodyMassKg,
       l1Mm: cfg.l1Mm,
       l2Mm: cfg.l2Mm,
-      terrain: cfg.terrain
-    });
+      pwmHz: cfg.pwmHz,
+      ubecMaxA: cfg.ubecMaxA,
+      terrain: cfg.terrain,
+      payload: cfg.layout === 'none' ? [] : DEFAULT_PAYLOAD
+    };
+    layoutNote = '';
+    if (cfg.layout === 'studio') {
+      studio = studioConfig() || studio;
+      if (studio) {
+        Object.assign(robotOpts, {
+          lengthMm: studio.lengthMm,
+          widthMm: studio.widthMm,
+          deckMm: studio.deckMm,
+          hipOffsetMm: studio.hipOffsetMm,
+          kneeDir: studio.kneeDir,
+          frameMassG: studio.frameMassG,
+          legMassG: studio.legMassG,
+          payload: studio.payload
+        });
+      } else {
+        layoutNote = 'Open the 3D Studio once to use its layout; showing the default layout.';
+      }
+    }
+    try {
+      robot = createRobot(robotOpts);
+    } catch (err) {
+      statusEl.textContent = `Could not build the robot: ${err && err.message ? err.message : err}`;
+      statusEl.classList.add('text-lab-rose');
+      return;
+    }
     scn = createRobotScenario(cfg.scenario, robot, live);
     scnTime = 0;
     history = [];
-    run = { startX: null, walkT0: null, maxTilt: 0, fellAtMm: null, recent: [] };
+    run = { startX: null, walkT0: null, maxTilt: 0, fellAtMm: null, recent: [], minV: cfg.supplyV };
+    statusEl.classList.remove('text-lab-rose');
     buildTerrain(robot.geometry);
     buildRobot(robot.geometry);
     hostEl.querySelectorAll('[data-scn]').forEach(b => b.classList.toggle('ui-btn-active', b.dataset.scn === cfg.scenario));
   }
 
-  initRapier().then(() => {
+  loadPhysics().then(() => {
     if (disposed) return;
     ready = true;
     restart();
@@ -382,8 +492,8 @@ export function mountRobotView(hostEl) {
     } else if (cfg.scenario === 'stand' || cfg.scenario === 'push') {
       msg = `Standing. Peak servo load ${Math.round(st.maxLoadPct)}% (${st.hottestJoint}).`;
       if (cfg.scenario === 'push') {
-        msg = scnTime < 2
-          ? `Standing; a ${SHOVE_N} N shove for ${SHOVE_S} s comes at 2 s.`
+        msg = scnTime < 1.5
+          ? `Standing; a ${SHOVE_N} N shove for ${SHOVE_S} s comes at 1.5 s.`
           : `Took a ${SHOVE_N} N shove for ${SHOVE_S} s: tilted at most ${run.maxTilt.toFixed(1)}° and stayed up.`;
       }
       if (st.maxLoadPct >= 95) { cls = 'text-lab-rose'; msg += ' A servo is at stall: too heavy for these servos.'; }
@@ -409,10 +519,20 @@ export function mountRobotView(hostEl) {
       }
       if (st.maxLoadPct >= 95) { cls = 'text-lab-amber'; msg += ' Servos are hitting stall torque.'; }
     }
+    let power = `Servo current peaked at ${st.peakCurrentA.toFixed(1)} A of the UBEC's ${st.ubecMaxA} A`;
+    if (st.sagTimeS > 0.005) {
+      power += `; it hit the limit for ${st.sagTimeS.toFixed(2)} s and the servo rail sagged to ${run.minV.toFixed(2)} V.`;
+    } else {
+      power += '.';
+    }
     const c = st.contacts.map((d, i) => `${LEG_IDS[i]}${d ? '▼' : '△'}`).join(' ');
+    const com = geom.comMm;
     verdictEl.innerHTML = `<span class="${cls} font-semibold">${esc(msg)}</span>
+      <span class="block mt-1 text-[11px] ${st.sagTimeS > 0.005 ? 'text-lab-amber' : 'text-lab-muted'}">${esc(power)}</span>
+      ${layoutNote ? `<span class="block mt-1 text-[11px] text-lab-amber">${esc(layoutNote)}</span>` : ''}
       <span class="block mt-1 font-mono text-[11px] text-lab-muted">
-        ${esc(SERVO_SPECS[cfg.servoId].label)} @ ${st.supplyV.toFixed(1)} V · ${geom.totalMassKg.toFixed(2)} kg total ·
+        ${esc(SERVO_SPECS[cfg.servoId].label)} @ ${st.supplyV.toFixed(2)} V (${st.setV.toFixed(1)} V jumper) · ${geom.totalMassKg.toFixed(2)} kg total ·
+        CoM ${com.x >= 0 ? '+' : ''}${com.x.toFixed(1)} mm fwd, ${com.z >= 0 ? '+' : ''}${com.z.toFixed(1)} mm right ·
         body ${st.posMm.y.toFixed(0)} mm high · roll ${st.rollDeg.toFixed(1)}° pitch ${st.pitchDeg.toFixed(1)}° ·
         ${st.totalCurrentA.toFixed(2)} A · ${esc(c)}
       </span>`;
@@ -447,10 +567,11 @@ export function mountRobotView(hostEl) {
     if (robot && scn && !paused) {
       const dt = frameDt * cfg.timeScale;
       scn.update(robot, scnTime);
-      robot.setCommand({ level: live.level });
+      robot.setCommand({ level: live.level, comTrim: live.comTrim });
       robot.step(dt);
       scnTime += dt;
       const st = robot.getState();
+      run.minV = Math.min(run.minV, st.supplyV);
       if (!st.held && run.startX === null) run.startX = st.posMm.x;
       if (st.walking && run.walkT0 === null) run.walkT0 = st.t;
       if (scnTime > 2) run.maxTilt = Math.max(run.maxTilt, Math.abs(st.rollDeg), Math.abs(st.pitchDeg));
