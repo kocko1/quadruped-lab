@@ -7,6 +7,9 @@ static float steerHoldTimer = 0.0f;
 static float backOffTimer   = 0.0f;
 static float avoidDir       = 1.0f;
 static float blockAccum     = 0.0f;
+static float climbTimer     = 0.0f;
+static int   climbTries     = 0;
+static bool  wasBlocked     = false;
 static float memObsH        = 0.0f;
 static float memObsDistCm   = -999.0f;
 
@@ -48,21 +51,46 @@ void controlStep(float dt) {
     steerHoldTimer = 0.0f;
     backOffTimer = 0.0f;
     blockAccum = 0.0f;
+    climbTimer = 0.0f;
+    climbTries = 0;
   } else if (autoMode && gaitId != 0) {
-    if (blockedTimer > 0.0f) {
+    bool blockedNow = blockedTimer > 0.0f;
+    bool newBlock = blockedNow && !wasBlocked;
+    wasBlocked = blockedNow;
+    if (blockedNow) {
       blockAccum += dt;
-      lift = max(lift, 36.0f);
     } else {
-      blockAccum = max(0.0f, blockAccum - dt * 2.0f);
+      blockAccum = max(0.0f, blockAccum - dt * 0.5f);
     }
-    if (blockedTimer > 0.0f && backOffTimer <= 0.0f && (centerObsDistMm < 145.0f || blockAccum >= 0.28f)) {
+
+    // 1) A foot or shin hit something: first try to climb it with maximum
+    //    foot lift and shorter, slower steps, and remember that for a while.
+    if (newBlock && backOffTimer <= 0.0f) {
+      climbTries++;
+      climbTimer = 1.6f;
+    }
+    if (climbTimer > 0.0f) {
+      climbTimer = max(0.0f, climbTimer - dt);
+      lift = max(lift, 36.0f);
+      strideScale = min(strideScale, 0.7f);
+      freqScale = min(freqScale, 0.85f);
+      if (climbTimer <= 0.0f) climbTries = 0;   // no new hits for 1.6 s: obstacle cleared
+    }
+
+    // 2) Only back off when climbing keeps failing, the body stays jammed,
+    //    or vision says the obstacle is taller than the legs can step over.
+    bool tooTall = hasVision && frontObsHeightMm > 34.0f && centerObsDistMm < 145.0f;
+    if (blockedNow && backOffTimer <= 0.0f && (climbTries >= 3 || blockAccum >= 1.2f || (tooTall && newBlock))) {
       avoidDir = (leftObsDistMm > rightObsDistMm + 8.0f)
         ? 1.0f
         : ((rightObsDistMm > leftObsDistMm + 8.0f)
           ? -1.0f
           : (lateralZMm >= 0.0f ? 1.0f : -1.0f));
-      backOffTimer = 0.28f;
-      steerHoldTimer = 0.35f;
+      backOffTimer = 0.45f;
+      steerHoldTimer = 0.9f;
+      climbTries = 0;
+      climbTimer = 0.0f;
+      blockAccum = 0.0f;
     }
     if (backOffTimer > 0.0f) {
       backOffTimer = max(0.0f, backOffTimer - dt);
@@ -90,8 +118,9 @@ void controlStep(float dt) {
       }
       if (!triggeredAvoid) {
         if (steerHoldTimer > 0.0f) {
+          // Keep the avoid heading until the obstacle is beside us, not ahead again
           steerHoldTimer = max(0.0f, steerHoldTimer - dt);
-          outYawRateDeg = constrain((0.0f - currentYawDeg) * 2.8f, -42.0f, 42.0f);
+          outYawRateDeg = constrain((avoidDir * 24.0f - currentYawDeg) * 2.8f, -42.0f, 42.0f);
         } else {
           bool returnBlocked = (lateralZMm > 8.0f && leftObsDistMm < 95.0f) || (lateralZMm < -8.0f && rightObsDistMm < 95.0f);
           if (returnBlocked) {
@@ -122,7 +151,6 @@ void controlStep(float dt) {
   } else {                    // Stand
     outGaitFreqHz = 0.0f;
   }
-  if (blockedTimer > 0.0f && outDriveDir > 0 && (centerObsDistMm < 145.0f || blockAccum >= 0.25f)) outStrideMm = 0.0f;
 }
 
 // ---- 3. Four-Leg Gait Generator (FL=0, FR=1, RL=2, RR=3) ----
@@ -851,7 +879,10 @@ ${gyroBlock}
 static float steerHoldTimer = 0.0f;
 static float backOffTimer   = 0.0f;
 static float avoidDir       = 1.0f;
-static float blockAccum     = 0.0f;${obsMemDecls}
+static float blockAccum     = 0.0f;
+static float climbTimer     = 0.0f;
+static int   climbTries     = 0;
+static bool  wasBlocked     = false;${obsMemDecls}
 
 // ---- 2. Drive & Sensor Fusion Control ----
 void controlStep(float dt) {
@@ -874,21 +905,46 @@ ${visionCtrlBlock}${fsrCtrlBlock}
     steerHoldTimer = 0.0f;
     backOffTimer = 0.0f;
     blockAccum = 0.0f;
+    climbTimer = 0.0f;
+    climbTries = 0;
   } else if (autoMode && gaitId != 0) {
-    if (blockedTimer > 0.0f) {
+    bool blockedNow = blockedTimer > 0.0f;
+    bool newBlock = blockedNow && !wasBlocked;
+    wasBlocked = blockedNow;
+    if (blockedNow) {
       blockAccum += dt;
-      lift = max(lift, 36.0f);
     } else {
-      blockAccum = max(0.0f, blockAccum - dt * 2.0f);
+      blockAccum = max(0.0f, blockAccum - dt * 0.5f);
     }
-    if (blockedTimer > 0.0f && backOffTimer <= 0.0f && (centerObsDistMm < 145.0f || blockAccum >= 0.28f)) {
+
+    // 1) A foot or shin hit something: first try to climb it with maximum
+    //    foot lift and shorter, slower steps, and remember that for a while.
+    if (newBlock && backOffTimer <= 0.0f) {
+      climbTries++;
+      climbTimer = 1.6f;
+    }
+    if (climbTimer > 0.0f) {
+      climbTimer = max(0.0f, climbTimer - dt);
+      lift = max(lift, 36.0f);
+      strideScale = min(strideScale, 0.7f);
+      freqScale = min(freqScale, 0.85f);
+      if (climbTimer <= 0.0f) climbTries = 0;   // no new hits for 1.6 s: obstacle cleared
+    }
+
+    // 2) Only back off when climbing keeps failing, the body stays jammed,
+    //    or vision says the obstacle is taller than the legs can step over.
+    bool tooTall = hasVision && frontObsHeightMm > 34.0f && centerObsDistMm < 145.0f;
+    if (blockedNow && backOffTimer <= 0.0f && (climbTries >= 3 || blockAccum >= 1.2f || (tooTall && newBlock))) {
       avoidDir = (leftObsDistMm > rightObsDistMm + 8.0f)
         ? 1.0f
         : ((rightObsDistMm > leftObsDistMm + 8.0f)
           ? -1.0f
           : (lateralZMm >= 0.0f ? 1.0f : -1.0f));
-      backOffTimer = 0.28f;
-      steerHoldTimer = 0.35f;
+      backOffTimer = 0.45f;
+      steerHoldTimer = 0.9f;
+      climbTries = 0;
+      climbTimer = 0.0f;
+      blockAccum = 0.0f;
     }
     if (backOffTimer > 0.0f) {
       backOffTimer = max(0.0f, backOffTimer - dt);
@@ -900,8 +956,9 @@ ${visionCtrlBlock}${fsrCtrlBlock}
       bool triggeredAvoid = false;
 ${visionAvoidBlock}      if (!triggeredAvoid) {
         if (steerHoldTimer > 0.0f) {
+          // Keep the avoid heading until the obstacle is beside us, not ahead again
           steerHoldTimer = max(0.0f, steerHoldTimer - dt);
-          outYawRateDeg = constrain((0.0f - currentYawDeg) * 2.8f, -42.0f, 42.0f);
+          outYawRateDeg = constrain((avoidDir * 24.0f - currentYawDeg) * 2.8f, -42.0f, 42.0f);
         } else {
           bool returnBlocked = (lateralZMm > 8.0f && leftObsDistMm < 95.0f) || (lateralZMm < -8.0f && rightObsDistMm < 95.0f);
           if (returnBlocked) {
@@ -931,7 +988,6 @@ ${visionAvoidBlock}      if (!triggeredAvoid) {
   } else {
     outGaitFreqHz = 0.0f;
   }
-  if (blockedTimer > 0.0f && outDriveDir > 0 && (centerObsDistMm < 145.0f || blockAccum >= 0.25f)) outStrideMm = 0.0f;
 }
 
 // ---- 3. Gait Trajectory (Cycloidal Swing) ----

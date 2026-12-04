@@ -585,6 +585,9 @@ export function mountSandbox3D(hostEl, opts = {}) {
   let rafId = null;
   let prevTime = performance.now();
   const prevFootLocalX = [null, null, null, null];
+  // Per-leg foothold correction (mm along the heading) chosen at touchdown
+  const footholdShift = [0, 0, 0, 0];
+  const footholdShiftTarget = [null, null, null, null];
   const prevFootOnGround = [false, false, false, false];
 
   const mcuDrawerHtml = `
@@ -1074,6 +1077,33 @@ export function mountSandbox3D(hostEl, opts = {}) {
       { x: -60, z: bz, w: 24, d: 24, h: hBase },
       { x: 80, z: -bz, w: 24, d: 24, h: hBase }
     ];
+  }
+
+  // Gaps (the trench) are something to step over, not into. If there is higher
+  // ground on both sides within this reach, a foot there is treated as resting on
+  // the rims. Only gap terrains use this: on logs or stairs normal dips are real ground.
+  const PIT_BRIDGE_REACH_MM = 56;
+  const PIT_SCAN_STEP_MM = 4;
+  const PIT_MIN_DEPTH_MM = 6;
+  const GAP_TERRAINS = new Set(['trench']);
+
+  function getFootholdHeight(x, z) {
+    const h = getTerrainHeight(x, z);
+    if (!GAP_TERRAINS.has(state.walk.terrain)) return h;
+    let leftRim = -Infinity;
+    let rightRim = -Infinity;
+    for (let d = PIT_SCAN_STEP_MM; d <= PIT_BRIDGE_REACH_MM; d += PIT_SCAN_STEP_MM) {
+      leftRim = Math.max(leftRim, getTerrainHeight(x - d, z));
+      rightRim = Math.max(rightRim, getTerrainHeight(x + d, z));
+    }
+    const rim = Math.min(leftRim, rightRim);
+    return rim - h > PIT_MIN_DEPTH_MM ? rim : h;
+  }
+
+  // True when the whole foot pad rests on solid ground rather than over a pit.
+  function isSolidFoothold(x, z) {
+    const r = FOOT_RADIUS_MM + 1;
+    return [x - r, x, x + r].every(px => getFootholdHeight(px, z) - getTerrainHeight(px, z) <= 1);
   }
 
   function getTerrainScrollMm() {
@@ -4006,10 +4036,11 @@ export function mountSandbox3D(hostEl, opts = {}) {
           }
           const xSpan = state.frame.length * 0.42;
           const zSpan = state.frame.width * 0.5 + state.frame.hipOffset;
-          const frontH = (getTerrainHeight(xSpan, -zSpan) + getTerrainHeight(xSpan, zSpan)) * 0.5;
-          const rearH = (getTerrainHeight(-xSpan, -zSpan) + getTerrainHeight(-xSpan, zSpan)) * 0.5;
-          const rightH = (getTerrainHeight(-xSpan, zSpan) + getTerrainHeight(xSpan, zSpan)) * 0.5;
-          const leftH = (getTerrainHeight(-xSpan, -zSpan) + getTerrainHeight(xSpan, -zSpan)) * 0.5;
+          // Feet stand on pit rims, so the body follows foothold height, not the pit floor
+          const frontH = (getFootholdHeight(xSpan, -zSpan) + getFootholdHeight(xSpan, zSpan)) * 0.5;
+          const rearH = (getFootholdHeight(-xSpan, -zSpan) + getFootholdHeight(-xSpan, zSpan)) * 0.5;
+          const rightH = (getFootholdHeight(-xSpan, zSpan) + getFootholdHeight(xSpan, zSpan)) * 0.5;
+          const leftH = (getFootholdHeight(-xSpan, -zSpan) + getFootholdHeight(xSpan, -zSpan)) * 0.5;
 
           const surf = getActiveSurface();
           const srvSpec = SERVO_CLASSES[state.frame.servoId] || SERVO_CLASSES.mg90s;
@@ -4417,6 +4448,33 @@ export function mountSandbox3D(hostEl, opts = {}) {
     const cosYK = Math.cos(yawRadK);
     const sinYK = Math.sin(yawRadK);
 
+    // Foothold selection for walking legs. A swinging foot never dips below pit rims,
+    // and a foot that would land in a gap slides to the nearest solid rim at touchdown
+    // and stays there for the stance. After lift-off the correction fades out.
+    const FOOTHOLD_SLIDE_MM_S = 600;
+    const FOOTHOLD_SEARCH_MM = 44;
+    function placeWalkingFoot(idx, localX, localZ, onGround) {
+      if (onGround && footholdShiftTarget[idx] === null) {
+        footholdShiftTarget[idx] = 0;
+        const p = toYawWorld(localX, localZ);
+        if (!isSolidFoothold(p.x, p.z)) {
+          for (let d = 2; d <= FOOTHOLD_SEARCH_MM; d += 2) {
+            const fwd = toYawWorld(localX + d, localZ);
+            if (isSolidFoothold(fwd.x, fwd.z)) { footholdShiftTarget[idx] = d; break; }
+            const back = toYawWorld(localX - d, localZ);
+            if (isSolidFoothold(back.x, back.z)) { footholdShiftTarget[idx] = -d; break; }
+          }
+        }
+      } else if (!onGround) {
+        footholdShiftTarget[idx] = null;
+      }
+      const target = onGround ? footholdShiftTarget[idx] : 0;
+      const maxStep = FOOTHOLD_SLIDE_MM_S * Math.max(dt, 0.001);
+      footholdShift[idx] += Math.max(-maxStep, Math.min(maxStep, target - footholdShift[idx]));
+      const p = toYawWorld(localX + footholdShift[idx], localZ);
+      return { fx: p.x, fz: p.z, groundH: getFootholdHeight(p.x, p.z) };
+    }
+
     legHandles.forEach((lg, idx) => {
       let footWorld;
       let onGround = true;
@@ -4491,10 +4549,10 @@ export function mountSandbox3D(hostEl, opts = {}) {
             ly = mcuGaitOut.footLift[idx] || 0;
             onGround = mcuGaitOut.legOnGround[idx];
           }
-          const wPt = toYawWorld(lg.localHip.x + sx + legJitter, lg.localHip.z);
-          fx = wPt.x;
-          fz = wPt.z;
-          groundH = getTerrainHeight(fx, fz);
+          const fp = placeWalkingFoot(idx, lg.localHip.x + sx + legJitter, lg.localHip.z, onGround);
+          fx = fp.fx;
+          fz = fp.fz;
+          groundH = fp.groundH;
           const footSink = (onGround && (!isDiscreteTerrain || groundH <= 2)) ? activeSurf.sinkMm : 0;
           footWorld = new THREE.Vector3(fx, groundH - footSink + FOOT_RADIUS_MM + ly, fz);
         }
@@ -4506,10 +4564,10 @@ export function mountSandbox3D(hostEl, opts = {}) {
           ly = mcuGaitOut.footLift[idx] || 0;
           onGround = mcuGaitOut.legOnGround[idx];
         }
-        const wPt = toYawWorld(lg.localHip.x + sx + legJitter, lg.localHip.z);
-        fx = wPt.x;
-        fz = wPt.z;
-        groundH = getTerrainHeight(fx, fz);
+        const fp = placeWalkingFoot(idx, lg.localHip.x + sx + legJitter, lg.localHip.z, onGround);
+        fx = fp.fx;
+        fz = fp.fz;
+        groundH = fp.groundH;
         const footSink = (onGround && (!isDiscreteTerrain || groundH <= 2)) ? activeSurf.sinkMm : 0;
         footWorld = new THREE.Vector3(fx, groundH - footSink + FOOT_RADIUS_MM + ly, fz);
       }
