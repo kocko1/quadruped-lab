@@ -29,7 +29,7 @@
         { id: 'calib', label: '12-Servo Calib.h' },
         { id: 'selftest', label: '12-Servo Self-Test' },
         { id: 'poses', label: 'Pose Sequencer' },
-        { id: 'legbench', label: 'Leg Test Bench' }
+        { id: 'legbench', label: 'Physics Bench' }
       ]
     },
     firmware: {

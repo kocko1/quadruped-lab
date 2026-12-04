@@ -38,16 +38,19 @@ export const SERVO_SPECS = {
   }
 };
 
-const PHYSICS_DT = 0.001;           // 1 kHz
+export const PHYSICS_DT = 0.001;           // 1 kHz
 const MAX_STEPS_PER_CALL = 60;
 const FULL_DUTY_ERR_RAD = 0.05;     // ~3 deg past the lash zone gives full duty
 const HOLD_DAMPING = 0.002;         // N*m*s/rad of gear friction inside the lash zone
+const UNPOWERED_DAMPING = 0.01;   // N*m*s/rad viscous back-drive friction of an unpowered geared servo
+const BACKDRIVE_FRACTION = 0.12;  // static back-drive torque of an unpowered servo, as a fraction of stall
+const MOTOR_SIGN = 1;              // Rapier's joint-velocity sign relative to relativeAngle()
 const SLED_X_SPRING = 60;           // N/m: how firmly the other legs hold the body fore/aft
 const SLED_X_DAMPING = 6;           // N*s/m
 
 // Collision groups: (membership << 16) | filter
-const GROUP_WORLD = (0x0001 << 16) | 0x0002;
-const GROUP_LEG = (0x0002 << 16) | 0x0001;
+export const GROUP_WORLD = (0x0001 << 16) | 0x0002;
+export const GROUP_LEG = (0x0002 << 16) | 0x0001;
 
 let rapierReady = null;
 export function initRapier() {
@@ -55,16 +58,16 @@ export function initRapier() {
   return rapierReady;
 }
 
-function clamp(v, lo, hi) {
+export function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function wrapAngle(a) {
+export function wrapAngle(a) {
   return Math.atan2(Math.sin(a), Math.cos(a));
 }
 
 // Rotate vector v by unit quaternion q.
-function rotateVec(q, v) {
+export function rotateVec(q, v) {
   const tx = 2 * (q.y * v.z - q.z * v.y);
   const ty = 2 * (q.z * v.x - q.x * v.z);
   const tz = 2 * (q.x * v.y - q.y * v.x);
@@ -113,7 +116,7 @@ export function solveLegIk(footX, footY, l1, l2, kneeDir = 'dog') {
     : { hip: phi - alpha, knee: kneeBend, reachable };
 }
 
-class ServoJoint {
+export class ServoJoint {
   constructor(name, joint, parent, child, axis, spec) {
     this.name = name;
     this.joint = joint;
@@ -128,10 +131,14 @@ class ServoJoint {
     this.availTorque = spec.stallNm;
     this.current = 0;
     this.duty = 0;
+    // The geared DC motor runs inside the solver as a force-based velocity motor, so its
+    // back-EMF damping is integrated implicitly and stays stable even on a light body.
+    joint.configureMotorModel(RAPIER.MotorModel.ForceBased);
   }
 
-  // Computes the motor torque for this physics step and applies it as an
-  // equal and opposite pair on the two bodies of the joint.
+  // Sets the motor for this physics step. A geared DC motor gives
+  //   torque = stall * (duty - speed / freeSpeed) = (stall / freeSpeed) * (duty * freeSpeed - speed),
+  // capped at the stall torque: a velocity motor aiming at duty * freeSpeed with that damping.
   update(volts) {
     const s = this.spec;
     const vScale = clamp(volts / s.ratedV, 0.3, 1.3);
@@ -147,21 +154,36 @@ class ServoJoint {
     if (Math.abs(err) <= zone) {
       // Inside deadband + lash: the gears float, only friction acts
       this.duty = 0;
+      this.setMotor(0, HOLD_DAMPING, stall);
       torque = -HOLD_DAMPING * this.speed;
     } else {
       const eEff = err - Math.sign(err) * zone;
       this.duty = clamp(eEff / FULL_DUTY_ERR_RAD, -1, 1);
-      // Geared DC motor: drive torque minus back-EMF; current limit caps the total
+      this.setMotor(this.duty * freeSpeed, stall / freeSpeed, stall);
       torque = clamp(stall * (this.duty - this.speed / freeSpeed), -stall, stall);
     }
 
     this.torque = torque;
     this.availTorque = stall * Math.max(0, 1 - Math.abs(this.speed) / freeSpeed);
     this.current = s.idleA + s.stallA * vScale * (Math.abs(torque) / Math.max(1e-6, stall));
+  }
 
-    const a = rotateVec(this.parent.rotation(), this.axis);
-    this.child.addTorque({ x: a.x * torque, y: a.y * torque, z: a.z * torque }, true);
-    this.parent.addTorque({ x: -a.x * torque, y: -a.y * torque, z: -a.z * torque }, true);
+  // Power cut (firmware detached the servo): only the gear train's back-drive friction remains.
+  // Hobby servo gear trains are hard to back-drive: friction up to ~12% of stall.
+  relax() {
+    this.angle = relativeAngle(this.parent, this.child, this.axis);
+    this.speed = relativeSpeed(this.parent, this.child, this.axis);
+    this.duty = 0;
+    const hold = BACKDRIVE_FRACTION * this.spec.stallNm;
+    this.setMotor(0, hold / 0.05 + UNPOWERED_DAMPING, hold);
+    this.torque = clamp(-this.speed * (hold / 0.05), -hold, hold);
+    this.availTorque = 0;
+    this.current = 0;
+  }
+
+  setMotor(targetVel, damping, maxTorque) {
+    this.joint.configureMotorVelocity(MOTOR_SIGN * targetVel, damping);
+    this.joint.setMotorMaxForce(maxTorque);
   }
 }
 

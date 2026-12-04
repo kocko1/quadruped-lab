@@ -1,4 +1,4 @@
-// Leg Test Bench: one physical leg (Rapier) on a test stand, with live plots.
+// Physics Bench: one physical leg on a test stand, or the full four-leg robot (Rapier).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
@@ -8,6 +8,8 @@ import {
   SCENARIOS,
   SERVO_SPECS
 } from './sandbox3d-rapier-leg.js';
+import { drawPlot as plotSeries, esc } from './bench-plot.js';
+import { mountRobotView } from './robot-bench-view.js';
 
 const PLOT_SECONDS = 6;
 const PLOT_COLORS = {
@@ -17,11 +19,7 @@ const PLOT_COLORS = {
   current: '#34d399', height: '#c4b5fd'
 };
 
-function esc(s) {
-  return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-}
-
-export function mountLegBench(hostEl) {
+function mountSingleLegView(hostEl) {
   if (!hostEl) throw new Error('Missing host element');
 
   const cfg = {
@@ -39,7 +37,7 @@ export function mountLegBench(hostEl) {
     <div class="flex flex-col gap-3">
       <div class="flex flex-wrap items-end gap-3 text-xs">
         <div>
-          <h2 class="text-sm font-semibold text-lab-fg">Leg Test Bench</h2>
+          <h2 class="text-sm font-semibold text-lab-fg">Single leg</h2>
           <p class="text-[11px] text-lab-muted">One physical leg with servo models on a test stand. The sled carries this leg's share of the robot's weight.</p>
         </div>
       </div>
@@ -321,68 +319,7 @@ export function mountLegBench(hostEl) {
   }
 
   function drawPlot(canvas, series, opts) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = canvas.clientWidth;
-    const h = canvas.clientHeight;
-    if (!w || !h) return;
-    if (canvas.width !== Math.round(w * dpr)) canvas.width = Math.round(w * dpr);
-    if (canvas.height !== Math.round(h * dpr)) canvas.height = Math.round(h * dpr);
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    if (history.length < 2) return;
-    const t1 = history[history.length - 1].t;
-    const t0 = t1 - PLOT_SECONDS;
-    let lo = Infinity;
-    let hi = -Infinity;
-    series.forEach(s => history.forEach(p => {
-      const v = s.get(p);
-      if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-    }));
-    if (opts.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
-    if (hi - lo < (opts.minSpan || 1)) {
-      const mid = (hi + lo) / 2;
-      lo = mid - (opts.minSpan || 1) / 2;
-      hi = mid + (opts.minSpan || 1) / 2;
-    }
-    const pad = (hi - lo) * 0.08;
-    lo -= pad;
-    hi += pad;
-    const X = (t) => ((t - t0) / PLOT_SECONDS) * w;
-    const Y = (v) => h - ((v - lo) / (hi - lo)) * h;
-    if (lo < 0 && hi > 0) {
-      ctx.strokeStyle = 'rgba(148,163,184,0.18)';
-      ctx.beginPath();
-      ctx.moveTo(0, Y(0));
-      ctx.lineTo(w, Y(0));
-      ctx.stroke();
-    }
-    series.forEach(s => {
-      ctx.strokeStyle = s.color;
-      ctx.lineWidth = s.width || 1.5;
-      ctx.setLineDash(s.dash || []);
-      ctx.beginPath();
-      let started = false;
-      history.forEach(p => {
-        const v = s.get(p);
-        if (!Number.isFinite(v)) return;
-        if (!started) { ctx.moveTo(X(p.t), Y(v)); started = true; } else ctx.lineTo(X(p.t), Y(v));
-      });
-      ctx.stroke();
-    });
-    ctx.setLineDash([]);
-    ctx.font = '10px "JetBrains Mono", monospace';
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText(opts.title, 6, 12);
-    ctx.fillText(`${hi.toFixed(opts.digits ?? 1)}`, w - 44, 12);
-    ctx.fillText(`${lo.toFixed(opts.digits ?? 1)}`, w - 44, h - 4);
-    let lx = 6;
-    series.forEach(s => {
-      if (!s.label) return;
-      ctx.fillStyle = s.color;
-      ctx.fillText(s.label, lx, h - 4);
-      lx += ctx.measureText(s.label).width + 10;
-    });
+    plotSeries(canvas, history, PLOT_SECONDS, series, opts);
   }
 
   function drawPlots() {
@@ -457,6 +394,44 @@ export function mountLegBench(hostEl) {
         if (o.material) o.material.dispose();
       });
       renderer.dispose();
+      hostEl.innerHTML = '';
+    }
+  };
+}
+
+// Top-level view: switch between the single leg and the full robot.
+export function mountLegBench(hostEl) {
+  if (!hostEl) throw new Error('Missing host element');
+  hostEl.innerHTML = `
+    <div class="flex flex-col gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold text-lab-fg">Physics Bench</h2>
+          <p class="text-[11px] text-lab-muted">Rapier rigid-body physics with hobby-servo models: torque-speed curve, supply voltage, deadband and gear lash.</p>
+        </div>
+        <div class="flex gap-1 rounded-lg border border-lab-border p-1">
+          <button type="button" data-mode="robot" class="ui-btn px-3 py-1 text-xs">Full robot</button>
+          <button type="button" data-mode="leg" class="ui-btn px-3 py-1 text-xs">Single leg</button>
+        </div>
+      </div>
+      <div data-pb="body"></div>
+    </div>`;
+  const bodyEl = hostEl.querySelector('[data-pb="body"]');
+  let current = null;
+  let mode = null;
+  function show(next) {
+    if (next === mode) return;
+    if (current) current.dispose();
+    mode = next;
+    current = next === 'robot' ? mountRobotView(bodyEl) : mountSingleLegView(bodyEl);
+    hostEl.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('ui-btn-active', b.dataset.mode === mode));
+  }
+  hostEl.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => show(b.dataset.mode)));
+  show('robot');
+  return {
+    dispose() {
+      if (current) current.dispose();
+      current = null;
       hostEl.innerHTML = '';
     }
   };
