@@ -4,6 +4,53 @@ import { Euler, Quaternion } from 'three';
 const MM_TO_M = 0.001;
 const M_TO_MM = 1000;
 
+// Physics runs in fixed ~2 ms substeps regardless of the render frame rate.
+const PHYSICS_HZ = 500;
+const MAX_SUBSTEPS = 30;
+const SOLVER_ITERATIONS = 16;
+// Random disturbances (surface slip, actuator jitter) are held for this long,
+// so their strength does not depend on how many substeps a frame has.
+const DISTURBANCE_HOLD_S = 1 / 120;
+// Delay between the IMU measuring and the MCU seeing the sample (I2C read + filter).
+const IMU_LATENCY_S = 0.008;
+// Correlation time of the slowly wandering IMU bias (Gauss-Markov process).
+const IMU_BIAS_TAU_S = 20;
+const DEFAULT_NOISE_SEED = 1337;
+
+// Small seeded PRNG (mulberry32) so noisy runs can be replayed exactly.
+function createRng(seed) {
+  let a = seed >>> 0;
+  let spare = null;
+  function uniform() {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  // Standard normal sample (Box-Muller).
+  function gaussian() {
+    if (spare !== null) {
+      const s = spare;
+      spare = null;
+      return s;
+    }
+    let u = 0;
+    while (u <= 1e-12) u = uniform();
+    const v = uniform();
+    const r = Math.sqrt(-2 * Math.log(u));
+    spare = r * Math.sin(2 * Math.PI * v);
+    return r * Math.cos(2 * Math.PI * v);
+  }
+  return { uniform, gaussian };
+}
+
+// One step of a first-order Gauss-Markov process with steady-state std `sd`.
+function stepGaussMarkov(value, sd, tau, dt, rng) {
+  const drive = sd * Math.sqrt(2 / tau);
+  return value - (value / tau) * dt + drive * Math.sqrt(dt) * rng.gaussian();
+}
+
 /**
  * Creates an isolated cannon-es 3D rigid-body physics world for the Quadruped Lab 3D Studio.
  * Uses SI meters/kilograms/radians internally and exposes mm/radians helpers for Three.js sync.
@@ -13,7 +60,7 @@ export function createQuadrupedPhysicsWorld() {
     gravity: new CANNON.Vec3(0, -9.81, 0)
   });
   world.broadphase = new CANNON.SAPBroadphase(world);
-  world.solver.iterations = 8;
+  world.solver.iterations = SOLVER_ITERATIONS;
   world.allowSleep = false;
 
   const groundMat = new CANNON.Material('ground');
@@ -36,10 +83,51 @@ export function createQuadrupedPhysicsWorld() {
     inertia: { x: 0.002, y: 0.003, z: 0.002 }
   };
   let mcuAccumS = 0;
-  let driftPhase = 0;
-  let prevImuSample = null;
   let lastMcuOut = { rollAcc: 0, pitchAcc: 0, gyroRollAcc: 0, gyroPitchAcc: 0 };
   let lastImuNoiseRad = 0;
+
+  let noiseSeed = DEFAULT_NOISE_SEED;
+  let rng = createRng(noiseSeed);
+  let simTimeS = 0;
+  let imuQueue = [];
+  let imuBias = { roll: 0, pitch: 0, gx: 0, gz: 0 };
+  let disturb = { holdS: Infinity, fz: 0, tx: 0, tz: 0 };
+
+  function resetNoiseState() {
+    simTimeS = 0;
+    imuQueue = [];
+    imuBias = { roll: 0, pitch: 0, gx: 0, gz: 0 };
+    disturb = { holdS: Infinity, fz: 0, tx: 0, tz: 0 };
+  }
+
+  function setNoiseSeed(seed) {
+    noiseSeed = Number.isFinite(Number(seed)) ? Number(seed) >>> 0 : DEFAULT_NOISE_SEED;
+    rng = createRng(noiseSeed);
+    resetNoiseState();
+  }
+
+  // Returns the newest IMU sample that is at least IMU_LATENCY_S old.
+  function pushImuSample(sample) {
+    imuQueue.push({ t: simTimeS, sample });
+    const cutoff = simTimeS - IMU_LATENCY_S;
+    while (imuQueue.length > 1 && imuQueue[1].t <= cutoff) imuQueue.shift();
+    return imuQueue[0].sample;
+  }
+
+  // Resamples the held disturbance values once the hold time has passed.
+  // Zero-mean Gaussian with the same standard deviation the old uniform noise had.
+  function updateDisturbances(dt, latSlip, rollNoise, realEnv, m) {
+    disturb.holdS += dt;
+    if (disturb.holdS < DISTURBANCE_HOLD_S) return;
+    disturb.holdS = 0;
+    const UNIFORM_SD = 1 / Math.sqrt(12);
+    disturb.fz = latSlip > 0 ? rng.gaussian() * UNIFORM_SD * latSlip * m * 1.4 : 0;
+    const jitterSd = (realEnv ? 0.007 : 0) * UNIFORM_SD;
+    const rollSd = rollNoise * 0.45 * UNIFORM_SD;
+    const sd = Math.hypot(jitterSd, rollSd);
+    disturb.tx = sd > 0 ? rng.gaussian() * sd : 0;
+    disturb.tz = sd > 0 ? rng.gaussian() * sd : 0;
+  }
 
   const _tQuat = new Quaternion();
   const _tEuler = new Euler(0, 0, 0, 'XYZ');
@@ -151,10 +239,16 @@ export function createQuadrupedPhysicsWorld() {
   function setSurfaceMaterial(opts = {}) {
     const f = Math.max(0.05, Math.min(1.5, opts.friction == null ? 0.72 : Number(opts.friction)));
     const r = Math.max(0.0, Math.min(0.5, opts.restitution == null ? 0.12 : Number(opts.restitution)));
-    contactMat.friction = f;
-    contactMat.restitution = r;
-    world.defaultContactMaterial.friction = f;
-    world.defaultContactMaterial.restitution = r;
+    // Contact stiffness (N/m) and relaxation (steps) model how soft the surface is:
+    // hard floors push back almost instantly, mud and carpet let the body sink in.
+    const k = Math.max(1e4, Math.min(1e8, opts.contactStiffness == null ? 1e7 : Number(opts.contactStiffness)));
+    const relax = Math.max(1, Math.min(10, opts.contactRelaxation == null ? 3 : Number(opts.contactRelaxation)));
+    [contactMat, world.defaultContactMaterial].forEach(cm => {
+      cm.friction = f;
+      cm.restitution = r;
+      cm.contactEquationStiffness = k;
+      cm.contactEquationRelaxation = relax;
+    });
   }
 
   function rebuildTerrainColliders(spec) {
@@ -223,8 +317,7 @@ export function createQuadrupedPhysicsWorld() {
 
   function resetPose(yMm, pitchRad = 0, rollRad = 0, zMm = 0, yawRad = 0) {
     mcuAccumS = 0;
-    driftPhase = 0;
-    prevImuSample = null;
+    resetNoiseState();
     lastMcuOut = { rollAcc: 0, pitchAcc: 0, gyroRollAcc: 0, gyroPitchAcc: 0 };
     lastImuNoiseRad = 0;
     if (!chassisBody) return;
@@ -269,7 +362,7 @@ export function createQuadrupedPhysicsWorld() {
     chassisBody.position.x = 0;
     chassisBody.velocity.x = 0;
 
-    const substeps = Math.max(1, Math.min(4, Math.ceil(safeDt / (1 / 120))));
+    const substeps = Math.max(1, Math.min(MAX_SUBSTEPS, Math.ceil(safeDt * PHYSICS_HZ)));
     const subDt = safeDt / substeps;
     let footTouch = false;
     let lastGyroMag = 0;
@@ -338,6 +431,14 @@ export function createQuadrupedPhysicsWorld() {
         const servosArmed = ctrl.servosArmed !== false;
         const surfRollNoise = Math.max(0, Number(ctrl.surfaceRollNoise) || 0);
         const surfLatSlip = Math.max(0, Number(ctrl.surfaceLateralSlip) || 0);
+        const surfaceActive = servosArmed && Boolean(ctrl.isStepping);
+        updateDisturbances(
+          subDt,
+          surfaceActive ? surfLatSlip : 0,
+          surfaceActive ? surfRollNoise : 0,
+          ctrl.envMode === 'real',
+          m
+        );
 
         if (servosArmed) {
           const stiffY = 135 * m * torqueReserve;
@@ -354,9 +455,7 @@ export function createQuadrupedPhysicsWorld() {
           } else {
             fz = -14 * m * chassisBody.position.z - 6 * m * chassisBody.velocity.z;
           }
-          if (surfLatSlip > 0 && ctrl.isStepping) {
-            fz += (Math.random() - 0.5) * surfLatSlip * m * 1.4;
-          }
+          fz += disturb.fz;
           chassisBody.applyForce(new CANNON.Vec3(0, fy, fz));
         }
 
@@ -376,15 +475,22 @@ export function createQuadrupedPhysicsWorld() {
         let curGz = chassisBody.angularVelocity.z;
 
         if (envMode === 'real') {
-          driftPhase += subDt * 0.7;
-          const angleNoiseAmp = ctrl.hasBno085 ? 0.004 : 0.014;
-          const rateNoiseAmp = ctrl.hasBno085 ? 0.025 : 0.08;
-          const nRoll = (Math.random() - 0.5) * 2 * angleNoiseAmp + Math.sin(driftPhase) * (angleNoiseAmp * 0.45);
-          const nPitch = (Math.random() - 0.5) * 2 * angleNoiseAmp + Math.cos(driftPhase * 0.85) * (angleNoiseAmp * 0.45);
+          // Gaussian white noise plus a slowly wandering bias. The BNO085 fuses
+          // on-chip and is much quieter than a raw MPU6050.
+          const angleNoiseSd = (ctrl.hasBno085 ? 0.004 : 0.014) / Math.sqrt(3);
+          const rateNoiseSd = (ctrl.hasBno085 ? 0.025 : 0.08) / Math.sqrt(3);
+          const angleBiasSd = (ctrl.hasBno085 ? 0.004 : 0.014) * 0.32;
+          const rateBiasSd = (ctrl.hasBno085 ? 0.025 : 0.08) * 0.1;
+          imuBias.roll = stepGaussMarkov(imuBias.roll, angleBiasSd, IMU_BIAS_TAU_S, subDt, rng);
+          imuBias.pitch = stepGaussMarkov(imuBias.pitch, angleBiasSd, IMU_BIAS_TAU_S, subDt, rng);
+          imuBias.gx = stepGaussMarkov(imuBias.gx, rateBiasSd, IMU_BIAS_TAU_S, subDt, rng);
+          imuBias.gz = stepGaussMarkov(imuBias.gz, rateBiasSd, IMU_BIAS_TAU_S, subDt, rng);
+          const nRoll = rng.gaussian() * angleNoiseSd + imuBias.roll;
+          const nPitch = rng.gaussian() * angleNoiseSd + imuBias.pitch;
           curRoll += nRoll;
           curPitch += nPitch;
-          curGx += (Math.random() - 0.5) * 2 * rateNoiseAmp;
-          curGz += (Math.random() - 0.5) * 2 * rateNoiseAmp;
+          curGx += rng.gaussian() * rateNoiseSd + imuBias.gx;
+          curGz += rng.gaussian() * rateNoiseSd + imuBias.gz;
           lastImuNoiseRad = Math.hypot(nRoll, nPitch);
         } else {
           lastImuNoiseRad = 0;
@@ -397,8 +503,7 @@ export function createQuadrupedPhysicsWorld() {
           let shouldRun = true;
           let effDt = subDt;
           if (envMode === 'real') {
-            sampleForMcu = prevImuSample || curSample;
-            prevImuSample = curSample;
+            sampleForMcu = pushImuSample(curSample);
             mcuAccumS += subDt;
             if (mcuAccumS >= loopPeriod) {
               effDt = mcuAccumS;
@@ -408,7 +513,7 @@ export function createQuadrupedPhysicsWorld() {
               shouldRun = false;
             }
           } else {
-            prevImuSample = null;
+            imuQueue = [];
             mcuAccumS = 0;
           }
           if (shouldRun) {
@@ -487,14 +592,8 @@ export function createQuadrupedPhysicsWorld() {
           lastGyroMag = 0;
         }
 
-        if (envMode === 'real') {
-          txCtrl += (Math.random() - 0.5) * 0.007;
-          tzCtrl += (Math.random() - 0.5) * 0.007;
-        }
-        if (servosArmed && surfRollNoise > 0 && ctrl.isStepping) {
-          txCtrl += (Math.random() - 0.5) * surfRollNoise * 0.45;
-          tzCtrl += (Math.random() - 0.5) * surfRollNoise * 0.45;
-        }
+        txCtrl += disturb.tx;
+        tzCtrl += disturb.tz;
 
         if (txCtrl !== 0 || tyCtrl !== 0 || tzCtrl !== 0) {
           chassisBody.applyTorque(new CANNON.Vec3(txCtrl, tyCtrl, tzCtrl));
@@ -502,6 +601,7 @@ export function createQuadrupedPhysicsWorld() {
       }
 
       world.step(subDt);
+      simTimeS += subDt;
     }
 
     chassisBody.position.x = 0;
@@ -628,6 +728,7 @@ export function createQuadrupedPhysicsWorld() {
     rebuildTerrainColliders,
     syncTerrainScroll,
     resetPose,
+    setNoiseSeed,
     stepPhysics,
     applyFootCollisionImpulse,
     applyHeelStrikeImpulse,

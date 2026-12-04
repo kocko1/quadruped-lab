@@ -971,37 +971,37 @@ export function mountSandbox3D(hostEl, opts = {}) {
   const SURFACE_PRESETS = {
     concrete: {
       id: 'concrete', lbl: 'Lab Concrete', shortLabel: 'CONCRETE',
-      friction: 0.85, restitution: 0.08, grip: 1.0, sinkMm: 0, snagMinLiftMm: 0,
+      friction: 0.85, restitution: 0.04, contactStiffness: 1e7, contactRelaxation: 3, grip: 1.0, sinkMm: 0, snagMinLiftMm: 0,
       lateralSlip: 0, rollNoise: 0, slopeThreshDeg: 14, dragLoadMul: 1.0,
       color: 0x090d14, roughness: 0.9, metalness: 0.0
     },
     wet_tile: {
       id: 'wet_tile', lbl: 'Wet Tile / Ice', shortLabel: 'WET ICE',
-      friction: 0.14, restitution: 0.05, grip: 0.34, sinkMm: 0, snagMinLiftMm: 0,
+      friction: 0.14, restitution: 0.05, contactStiffness: 1e7, contactRelaxation: 3, grip: 0.34, sinkMm: 0, snagMinLiftMm: 0,
       lateralSlip: 0.62, rollNoise: 0.012, slopeThreshDeg: 4, dragLoadMul: 0.92,
       color: 0x0c2438, roughness: 0.12, metalness: 0.35
     },
     carpet: {
       id: 'carpet', lbl: 'Carpet / Grass', shortLabel: 'CARPET',
-      friction: 0.95, restitution: 0.02, grip: 0.88, sinkMm: 5.5, snagMinLiftMm: 16,
+      friction: 0.95, restitution: 0.02, contactStiffness: 8e5, contactRelaxation: 4, grip: 0.88, sinkMm: 5.5, snagMinLiftMm: 16,
       lateralSlip: 0.04, rollNoise: 0.008, slopeThreshDeg: 15, dragLoadMul: 1.12,
       color: 0x162b1e, roughness: 0.98, metalness: 0.0
     },
     gravel: {
       id: 'gravel', lbl: 'Loose Gravel', shortLabel: 'GRAVEL',
-      friction: 0.45, restitution: 0.04, grip: 0.62, sinkMm: 4.0, snagMinLiftMm: 12,
+      friction: 0.45, restitution: 0.04, contactStiffness: 2e6, contactRelaxation: 4, grip: 0.62, sinkMm: 4.0, snagMinLiftMm: 12,
       lateralSlip: 0.32, rollNoise: 0.026, slopeThreshDeg: 9, dragLoadMul: 1.15,
       color: 0x2b2723, roughness: 0.95, metalness: 0.05
     },
     mud: {
       id: 'mud', lbl: 'Soft Mud / Sand', shortLabel: 'MUD',
-      friction: 0.38, restitution: 0.01, grip: 0.46, sinkMm: 10.5, snagMinLiftMm: 20,
+      friction: 0.38, restitution: 0.01, contactStiffness: 3e5, contactRelaxation: 5, grip: 0.46, sinkMm: 10.5, snagMinLiftMm: 20,
       lateralSlip: 0.28, rollNoise: 0.018, slopeThreshDeg: 7, dragLoadMul: 1.28,
       color: 0x2d1f16, roughness: 0.72, metalness: 0.08
     },
     rubber: {
       id: 'rubber', lbl: 'Grip Rubber Mat', shortLabel: 'RUBBER',
-      friction: 1.2, restitution: 0.14, grip: 1.0, sinkMm: 1.5, snagMinLiftMm: 0,
+      friction: 1.2, restitution: 0.05, contactStiffness: 2e6, contactRelaxation: 3, grip: 1.0, sinkMm: 1.5, snagMinLiftMm: 0,
       lateralSlip: 0, rollNoise: 0, slopeThreshDeg: 19, dragLoadMul: 1.04,
       color: 0x18181b, roughness: 0.85, metalness: 0.0
     }
@@ -1586,7 +1586,12 @@ export function mountSandbox3D(hostEl, opts = {}) {
 
   function syncPhysicsTerrain() {
     const surf = getActiveSurface();
-    phys.setSurfaceMaterial({ friction: surf.friction, restitution: surf.restitution });
+    phys.setSurfaceMaterial({
+      friction: surf.friction,
+      restitution: surf.restitution,
+      contactStiffness: surf.contactStiffness,
+      contactRelaxation: surf.contactRelaxation
+    });
     const t = state.walk.terrain;
     let blocks = [];
     let periodMm = 400;
