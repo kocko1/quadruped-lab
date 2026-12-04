@@ -11,6 +11,7 @@ Desktop robotics workbench for designing, wiring, programming, calibrating, and 
   - **Walk Test & Terrain Obstacles**: Test `Stand`, `Creep`, and `Trot` gaits across 7 terrain profiles (`Flat`, `Ramp`, `Step / Curb`, `Stairs`, `Bumpy`, `Side-Slope`, `Rocky Blocks`) with foot-lift clearance detection and IMU leveling, plus USB/Wi-Fi Digital Twin telemetry sync.
 - **Hardware Bench**: Interactive Wokwi Wiring Bench (`@wokwi/elements` ESP32, MPU6050, servos & switch), SVG pinout schematic, tool visual guide, BOM tracker, battery runtime & AWG calculator, Three.js STL model inspector, and fault troubleshooting matrix.
 - **Motion & Calibration**: Per-joint trim calibration (`calib.h` export), 12-servo self-test wizard, and multi-step pose sequencer (`poses.h` export).
+- **Leg Test Bench (Rapier physics)**: One physical 3-DOF leg on a test stand with MG90S/MG996R/DS3218 servo models (torque-speed curve, supply voltage, deadband and gear lash). Run hold-weight, step-onto-block, push and battery-sag tests with live angle, torque and current plots.
 - **Firmware & Live Telemetry**: Built-in CodeMirror 6 C++ editor, ESP32 USB serial monitor, live telemetry plotter/CSV export, gamepad/keyboard Wi-Fi drive, and `arduino-cli` USB + Wi-Fi OTA flashing.
 - **4-Stage Robotics Curriculum**: Interactive lessons, inline schematics, HTML5 canvas simulations, knowledge checks, lab notebook, and embedded video/doc viewer.
 
@@ -55,6 +56,8 @@ npm run package:linux # Build Linux AppImage in dist/
 │       ├── sandbox3d-physics.js        # cannon-es rigid-body physics world for the 3D Studio
 │       ├── sandbox3d-mcu-runtime.js    # ESP32/Arduino firmware presets & runtime for the 3D Studio
 │       ├── sandbox3d-circuit-import.js # Imports Wokwi bench circuits as 3D hardware models
+│       ├── sandbox3d-rapier-leg.js     # Rapier single-leg physics with hobby-servo models
+│       ├── leg-bench-entry.js          # Leg Test Bench view: 3D rig, tests & live plots
 │       ├── wokwi-bench-entry.js # Wokwi elements interactive wiring workbench
 │       ├── wokwi-sim-engine.js  # Arduino/ESP32 C++ sketch transpiler & simulation runner
 │       ├── wokwi-bench-tools.js # Code generator, power budget, BOM/SVG export, plotter & logic analyzer

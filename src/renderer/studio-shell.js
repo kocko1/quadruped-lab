@@ -28,7 +28,8 @@
       tabs: [
         { id: 'calib', label: '12-Servo Calib.h' },
         { id: 'selftest', label: '12-Servo Self-Test' },
-        { id: 'poses', label: 'Pose Sequencer' }
+        { id: 'poses', label: 'Pose Sequencer' },
+        { id: 'legbench', label: 'Leg Test Bench' }
       ]
     },
     firmware: {
@@ -800,7 +801,7 @@
       setWorkspace('hardware', tab);
       return;
     }
-    if (['calib', 'selftest', 'poses'].includes(tab)) {
+    if (['calib', 'selftest', 'poses', 'legbench'].includes(tab)) {
       setWorkspace('motion', tab);
       return;
     }

@@ -1186,6 +1186,7 @@ arduino-cli core install esp32:esp32</pre>
   ========================================================================= */
   let activeSandbox3D = null;
   let activeWokwiBench = null;
+  let activeLegBench = null;
   let stageEditor = null;
   let tab8Editor = null;
 
@@ -1193,6 +1194,7 @@ arduino-cli core install esp32:esp32</pre>
   if (closeToolboxBtn) {
     closeToolboxBtn.addEventListener('click', () => {
       if (activeSandbox3D) { activeSandbox3D.dispose(); activeSandbox3D = null; }
+      if (activeLegBench) { activeLegBench.dispose(); activeLegBench = null; }
       if (activeWokwiBench) { activeWokwiBench.dispose(); activeWokwiBench = null; }
       if (activeStlInspector) { activeStlInspector.dispose(); activeStlInspector = null; }
       if (tab8Editor) { tab8Editor.dispose(); tab8Editor = null; }
@@ -1215,6 +1217,11 @@ arduino-cli core install esp32:esp32</pre>
     if (keepTab !== 'selftest' && inlineSelfTestPreview) {
       inlineSelfTestPreview.dispose();
       inlineSelfTestPreview = null;
+    }
+    if (activeLegBench) {
+      // Always rebuilt on entry: the tab body is cleared on every render
+      activeLegBench.dispose();
+      activeLegBench = null;
     }
   }
 
@@ -1240,6 +1247,10 @@ arduino-cli core install esp32:esp32</pre>
         activeWokwiBench = window.QuadrupedWokwiBench.mountWokwiBench(host);
       } else if (activeWokwiBench && typeof activeWokwiBench.fitCanvasToViewport === 'function') {
         requestAnimationFrame(() => activeWokwiBench.fitCanvasToViewport());
+      }
+    } else if (tab === 'legbench') {
+      if (body && window.QuadrupedLegBench && typeof window.QuadrupedLegBench.mountLegBench === 'function') {
+        activeLegBench = window.QuadrupedLegBench.mountLegBench(body);
       }
     } else if (tab === 'selftest') {
       renderInlineSelfTest(detail);
