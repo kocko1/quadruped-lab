@@ -38,19 +38,24 @@ export function transpileArduinoCpp(rawCode) {
   // Convert C++ object instantiations:
   // Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(0x40);
   // Adafruit_PWMServoDriver pwm(0x40);  or  Adafruit_PWMServoDriver pwm;
-  // Servo s1;  /  MPU6050 mpu;  /  LiquidCrystal_I2C lcd(0x27, 16, 2);  /  DHT dht(2, DHT22);
+  // Servo s1; / MPU6050 mpu; / LiquidCrystal_I2C lcd(0x27,16,2); / DHT dht(2,DHT22);
+  // Adafruit_NeoPixel strip(16,6,NEO_GRB+NEO_KHZ800); / Adafruit_SSD1306 oled(128,64,&Wire,-1); / Stepper st(200,8,9,10,11); / Keypad kp(...);
+  code = code.replace(/\bAdafruit_NeoPixel::/g, 'Adafruit_NeoPixel.');
   code = code.replace(
-    /\b(Adafruit_PWMServoDriver|Servo|MPU6050|LiquidCrystal_I2C|DHT)\s+([A-Za-z_]\w*)\s*=\s*\1\s*\(([^)]*)\)\s*;/g,
+    /\b(Adafruit_PWMServoDriver|Servo|MPU6050|LiquidCrystal_I2C|DHT|Adafruit_NeoPixel|Adafruit_SSD1306|Stepper|Keypad)\s+([A-Za-z_]\w*)\s*=\s*\1\s*\(([^)]*)\)\s*;/g,
     'let $2 = new $1($3);'
   );
   code = code.replace(
-    /\b(Adafruit_PWMServoDriver|Servo|MPU6050|LiquidCrystal_I2C|DHT)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*;/g,
+    /\b(Adafruit_PWMServoDriver|Servo|MPU6050|LiquidCrystal_I2C|DHT|Adafruit_NeoPixel|Adafruit_SSD1306|Stepper|Keypad)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*;/g,
     'let $2 = new $1($3);'
   );
   code = code.replace(
-    /\b(Adafruit_PWMServoDriver|Servo|MPU6050|LiquidCrystal_I2C|DHT)\s+([A-Za-z_]\w*)\s*;/g,
+    /\b(Adafruit_PWMServoDriver|Servo|MPU6050|LiquidCrystal_I2C|DHT|Adafruit_NeoPixel|Adafruit_SSD1306|Stepper|Keypad)\s+([A-Za-z_]\w*)\s*;/g,
     'let $2 = new $1();'
   );
+
+  // Strip C++ address-of operator on Wire / SPI pointers (e.g. `&Wire`)
+  code = code.replace(/(^|[(\s,])&\s*(Wire\d*|SPI\d*)\b/gm, '$1$2');
 
   // Clean simple C-style casts like `(float)x` or `(int)(expr)`
   code = code.replace(/\(\s*(?:float|double|int|long|uint16_t|uint8_t|int16_t|bool)\s*\)/g, '');
@@ -313,6 +318,135 @@ export function createArduinoRunner(hw) {
       }
     }
 
+    class Adafruit_NeoPixel {
+      constructor(count = 16, pin = 6, type = 0) {
+        this.count = Math.max(1, Number(count) || 1);
+        this.pin = normPin(pin);
+        this.type = type;
+        this.brightness = 255;
+        this.pixels = Array.from({ length: this.count }, () => ({ r: 0, g: 0, b: 0 }));
+      }
+      static Color(r = 0, g = 0, b = 0) {
+        return ((Number(r) & 0xff) << 16) | ((Number(g) & 0xff) << 8) | (Number(b) & 0xff);
+      }
+      Color(r = 0, g = 0, b = 0) {
+        return Adafruit_NeoPixel.Color(r, g, b);
+      }
+      begin() {}
+      clear() {
+        this.pixels.forEach(p => { p.r = 0; p.g = 0; p.b = 0; });
+      }
+      setBrightness(b = 255) {
+        this.brightness = Math.max(0, Math.min(255, Number(b) || 0));
+      }
+      numPixels() {
+        return this.count;
+      }
+      setPixelColor(i, rOrPacked, g, b) {
+        const idx = Number(i);
+        if (idx < 0 || idx >= this.count) return;
+        let rVal, gVal, bVal;
+        if (g === undefined && b === undefined) {
+          const packed = Number(rOrPacked) || 0;
+          rVal = (packed >> 16) & 0xff;
+          gVal = (packed >> 8) & 0xff;
+          bVal = packed & 0xff;
+        } else {
+          rVal = Number(rOrPacked) || 0;
+          gVal = Number(g) || 0;
+          bVal = Number(b) || 0;
+        }
+        const scale = this.brightness / 255;
+        this.pixels[idx] = {
+          r: Math.max(0, Math.min(1, (rVal * scale) / 255)),
+          g: Math.max(0, Math.min(1, (gVal * scale) / 255)),
+          b: Math.max(0, Math.min(1, (bVal * scale) / 255))
+        };
+      }
+      show() {
+        if (hw.neopixelShow) hw.neopixelShow(this.pin, this.pixels.map(p => ({ ...p })));
+      }
+    }
+
+    class Adafruit_SSD1306 {
+      constructor(w = 128, h = 64, wire = null, rst = -1) {
+        this.w = w;
+        this.h = h;
+        this.wire = wire;
+        this.rst = rst;
+        this.cmds = [];
+        this.textSize = 1;
+        this.textColor = 1;
+        this.cx = 0;
+        this.cy = 0;
+      }
+      begin() {
+        return true;
+      }
+      clearDisplay() {
+        this.cmds = [{ type: 'clear' }];
+      }
+      setTextSize(s = 1) {
+        this.textSize = Math.max(1, Number(s) || 1);
+      }
+      setTextColor(c = 1) {
+        this.textColor = Number(c) || 0;
+      }
+      setCursor(x = 0, y = 0) {
+        this.cx = Number(x) || 0;
+        this.cy = Number(y) || 0;
+      }
+      print(s) {
+        const txt = String(s ?? '');
+        this.cmds.push({ type: 'text', x: this.cx, y: this.cy, size: this.textSize, color: this.textColor, text: txt });
+        this.cx += txt.length * 6 * this.textSize;
+      }
+      println(s = '') {
+        this.print(s);
+        this.cx = 0;
+        this.cy += 8 * this.textSize;
+      }
+      drawRect(x, y, w, h, c = 1) {
+        this.cmds.push({ type: 'rect', x: Number(x), y: Number(y), w: Number(w), h: Number(h), color: c, fill: false });
+      }
+      fillRect(x, y, w, h, c = 1) {
+        this.cmds.push({ type: 'rect', x: Number(x), y: Number(y), w: Number(w), h: Number(h), color: c, fill: true });
+      }
+      drawCircle(x, y, r, c = 1) {
+        this.cmds.push({ type: 'circle', x: Number(x), y: Number(y), r: Number(r), color: c });
+      }
+      drawLine(x0, y0, x1, y1, c = 1) {
+        this.cmds.push({ type: 'line', x0: Number(x0), y0: Number(y0), x1: Number(x1), y1: Number(y1), color: c });
+      }
+      display() {
+        if (hw.oledFlush) hw.oledFlush(this.cmds.slice());
+      }
+    }
+
+    class Stepper {
+      constructor(stepsPerRev = 200, ...pins) {
+        this.stepsPerRev = Math.max(1, Number(stepsPerRev) || 200);
+        this.pins = pins.map(normPin);
+        this.rpm = 60;
+      }
+      setSpeed(rpm) {
+        this.rpm = Number(rpm) || 60;
+      }
+      step(n) {
+        const deg = (Number(n || 0) / this.stepsPerRev) * 360;
+        if (hw.stepperStep) hw.stepperStep(this.pins, deg);
+      }
+    }
+
+    class Keypad {
+      constructor(...args) {
+        this.args = args;
+      }
+      getKey() {
+        return hw.keypadGetKey ? hw.keypadGetKey() : '';
+      }
+    }
+
     const analogConsts = {};
     for (let i = 0; i <= 15; i++) analogConsts[`A${i}`] = `A${i}`;
 
@@ -320,6 +454,15 @@ export function createArduinoRunner(hw) {
       ...analogConsts,
       DHT11: 11,
       DHT22: 22,
+      NEO_GRB: 0,
+      NEO_KHZ800: 0,
+      SSD1306_WHITE: 1,
+      SSD1306_BLACK: 0,
+      WHITE: 1,
+      BLACK: 0,
+      SSD1306_SWITCHCAPVCC: 2,
+      NO_KEY: '',
+      makeKeymap: (k) => k,
       HIGH: 1,
       LOW: 0,
       INPUT: 0,
@@ -334,7 +477,7 @@ export function createArduinoRunner(hw) {
       micros: () => Math.max(0, Math.round((performance.now() - startMs) * 1000)),
       map: (x, inMin, inMax, outMin, outMax) => {
         if (inMax === inMin) return outMin;
-        return ((x - inMin) * (outMax - outMin)) / (inMax - inMin) + outMin;
+        return Math.trunc(((x - inMin) * (outMax - outMin)) / (inMax - inMin) + outMin);
       },
       constrain: (x, a, b) => Math.max(a, Math.min(b, x)),
       abs: Math.abs,
@@ -365,6 +508,10 @@ export function createArduinoRunner(hw) {
       MPU6050,
       LiquidCrystal_I2C,
       DHT,
+      Adafruit_NeoPixel,
+      Adafruit_SSD1306,
+      Stepper,
+      Keypad,
       String: (v) => String(v ?? ''),
       __delay,
       __delayUs,

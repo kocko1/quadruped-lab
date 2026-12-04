@@ -11,10 +11,19 @@
     ? desktop.getWebviewUserAgent().then(ua => { cachedCleanUa = ua || ''; return cachedCleanUa; }).catch(() => '')
     : Promise.resolve('');
 
-  function notifyToast(msg) {
+  function notifyToast(msg, opts) {
+    if (typeof window.quadrupedShowToast === 'function') {
+      window.quadrupedShowToast(msg, opts);
+      return;
+    }
+    if (window.quadrupedAppBridge && typeof window.quadrupedAppBridge.showToast === 'function') {
+      window.quadrupedAppBridge.showToast(msg, opts);
+      return;
+    }
     const box = document.getElementById('toastBox');
     if (!box) return;
-    box.textContent = msg;
+    const msgEl = document.getElementById('toastMsg') || box;
+    msgEl.textContent = msg;
     box.classList.remove('hidden');
     clearTimeout(notifyToast._timer);
     notifyToast._timer = setTimeout(() => box.classList.add('hidden'), 2600);
@@ -27,9 +36,9 @@
       } else if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
       }
-      notifyToast(label || 'URL copied to clipboard!');
+      notifyToast(label || 'URL copied to clipboard!', { type: 'success' });
     } catch {
-      notifyToast('Copy failed.');
+      notifyToast('Copy failed.', { type: 'error' });
     }
   }
 

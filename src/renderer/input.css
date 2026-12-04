@@ -134,13 +134,73 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Precision Dark Engineering 100vh Studio Shell */
-html, body {
-  height: 100%;
-  margin: 0;
-  overflow: hidden;
-  background-color: #070a0f;
-  color: #e2e8f0;
+@layer base {
+  /* Precision Dark Engineering 100vh Studio Shell */
+  html, body {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background-color: #070a0f;
+    color: #e2e8f0;
+    font-family: 'Inter', system-ui, sans-serif;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  summary:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    @apply outline-none ring-2 ring-sky-400/70;
+  }
+
+  /* Custom Dark Scrollbars */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: #070a0f; }
+  ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: #334155; }
+}
+
+@layer components {
+  .ui-card {
+    background: #0c111a;
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 1rem;
+  }
+  .ui-btn {
+    background: #121926;
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    color: #e2e8f0;
+    border-radius: 0.65rem;
+    transition: all 0.15s ease;
+  }
+  .ui-btn:hover {
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+  .ui-btn-primary {
+    background: #0284c7;
+    border: 1px solid #38bdf8;
+    color: #ffffff;
+    border-radius: 0.65rem;
+    transition: all 0.15s ease;
+  }
+  .ui-btn-primary:hover {
+    background: #0369a1;
+  }
+  .ui-btn-active {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+  .sim-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: 0.75rem;
+    background: #070a0f;
+  }
 }
 
 .font-mono,
@@ -148,9 +208,19 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Native Titlebar Drag Region (44px Top Command Bar) */
+/* Native Titlebar Drag Region (44px Top Command Bar, leaving 4px top border for Windows resize cursor) */
 #studioTopBar {
+  position: relative;
   -webkit-app-region: drag;
+}
+#studioTopBar::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  -webkit-app-region: no-drag;
 }
 #studioTopBar button,
 #studioTopBar a,
@@ -203,6 +273,8 @@ body.split-browser-open #studioBody {
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
+  accent-color: #38bdf8;
+  cursor: pointer;
   height: 5px;
   background: #121926;
   border: 1px solid rgba(148, 163, 184, 0.14);
@@ -250,4 +322,89 @@ webview.lab-webview {
 /* Dragging / Resizing guard so webview doesn't swallow pointer events */
 body.is-dragging-overlay webview.lab-webview {
   pointer-events: none;
+}
+
+/* Themes & UI Density Tokens */
+:root {
+  --lab-bg: #070a0f;
+  --lab-surface: #0c111a;
+  --lab-inset: #121926;
+  --lab-border: rgba(148, 163, 184, 0.14);
+  --lab-fg: #e2e8f0;
+  --lab-muted: #94a3b8;
+  --lab-accent: #38bdf8;
+}
+
+body.theme-oled {
+  --lab-bg: #000000;
+  --lab-surface: #05070b;
+  --lab-inset: #0b0f16;
+  --lab-border: rgba(148, 163, 184, 0.16);
+  --lab-fg: #e5ecf4;
+  --lab-muted: #94a3b8;
+  background-color: var(--lab-bg);
+}
+
+body.theme-contrast {
+  --lab-bg: #05070b;
+  --lab-surface: #0f172a;
+  --lab-inset: #1a2438;
+  --lab-border: rgba(226, 232, 240, 0.34);
+  --lab-fg: #f8fafc;
+  --lab-muted: #cbd5e1;
+  --lab-accent: #38bdf8;
+  background-color: var(--lab-bg);
+  color: var(--lab-fg);
+}
+
+body.theme-oled .bg-lab-bg,
+body.theme-contrast .bg-lab-bg {
+  background-color: var(--lab-bg) !important;
+}
+body.theme-oled .bg-lab-surface,
+body.theme-contrast .bg-lab-surface {
+  background-color: var(--lab-surface) !important;
+}
+body.theme-oled .bg-lab-inset,
+body.theme-contrast .bg-lab-inset {
+  background-color: var(--lab-inset) !important;
+}
+body.theme-oled .border-lab-border,
+body.theme-contrast .border-lab-border {
+  border-color: var(--lab-border) !important;
+}
+body.theme-contrast .text-lab-fg {
+  color: var(--lab-fg) !important;
+}
+body.theme-contrast .text-lab-muted {
+  color: var(--lab-muted) !important;
+}
+body.theme-oled .ui-card,
+body.theme-contrast .ui-card {
+  background: var(--lab-surface);
+  border-color: var(--lab-border);
+}
+body.theme-oled .ui-btn,
+body.theme-contrast .ui-btn {
+  background: var(--lab-inset);
+  border-color: var(--lab-border);
+  color: var(--lab-fg);
+}
+
+/* Compact Density Mode */
+body.density-compact .ui-card {
+  padding: 0.75rem !important;
+}
+body.density-compact table th,
+body.density-compact table td {
+  padding: 0.35rem 0.55rem !important;
+}
+body.density-compact #stageMount {
+  padding-top: 0.75rem;
+  padding-bottom: 1rem;
+  gap: 0.75rem;
+}
+body.density-compact #stageMount > * + *,
+body.density-compact #toolboxBody > * + * {
+  margin-top: 0.65rem;
 }

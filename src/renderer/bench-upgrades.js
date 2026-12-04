@@ -948,21 +948,31 @@ arduino-cli core install esp32:esp32</pre>
       }
     };
     let activeEditorKey = 'ino';
+    const dirtyFiles = { ino: false, robot_config: false, calibration: false, poses: false };
+    let suppressDirtyOnce = false;
+
+    const refreshEdDirtyDots = () => {
+      Object.keys(dirtyFiles).forEach(k => {
+        const dot = body.querySelector(`[data-ed-dirty="${k}"]`);
+        if (dot) dot.classList.toggle('hidden', !dirtyFiles[k]);
+      });
+    };
 
     body.innerHTML = `
       <div class="rounded-xl bg-lab-surface border border-lab-border p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="font-mono text-[10px] uppercase text-lab-accent font-semibold mr-1">Firmware Editor (CodeMirror 6):</span>
-            <button type="button" data-ed-file="ino" class="ui-btn px-2.5 py-1 font-mono text-[11px] ui-btn-active">${activeBuild.inoName}</button>
-            <button type="button" data-ed-file="robot_config" class="ui-btn px-2.5 py-1 font-mono text-[11px]">robot_config.h</button>
-            <button type="button" data-ed-file="calibration" class="ui-btn px-2.5 py-1 font-mono text-[11px]">calibration.h</button>
-            <button type="button" data-ed-file="poses" class="ui-btn px-2.5 py-1 font-mono text-[11px]">poses.h</button>
+            <button type="button" data-ed-file="ino" class="ui-btn px-2.5 py-1 font-mono text-[11px] ui-btn-active">${activeBuild.inoName}<span data-ed-dirty="ino" class="hidden text-amber-400 ml-1">●</span></button>
+            <button type="button" data-ed-file="robot_config" class="ui-btn px-2.5 py-1 font-mono text-[11px]">robot_config.h<span data-ed-dirty="robot_config" class="hidden text-amber-400 ml-1">●</span></button>
+            <button type="button" data-ed-file="calibration" class="ui-btn px-2.5 py-1 font-mono text-[11px]">calibration.h<span data-ed-dirty="calibration" class="hidden text-amber-400 ml-1">●</span></button>
+            <button type="button" data-ed-file="poses" class="ui-btn px-2.5 py-1 font-mono text-[11px]">poses.h<span data-ed-dirty="poses" class="hidden text-amber-400 ml-1">●</span></button>
           </div>
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
             <button type="button" id="tab8EdSaveBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px]">Save to Folder</button>
             <button type="button" id="tab8EdDlBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px]">Export File</button>
-            <button type="button" id="tab8EdFlashBtn" class="ui-btn-primary px-3 py-1 font-mono text-[11px]">⚡ Compile &amp; Flash (USB / OTA)</button>
+            <button type="button" id="edExportBundleBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px] text-lab-emerald">Export Project Bundle</button>
+            <button type="button" id="tab8EdFlashBtn" class="ui-btn-primary px-3 py-1 font-mono text-[11px]">Compile &amp; Flash (USB / OTA)</button>
           </div>
         </div>
         <div id="tab8CodeMirrorHost" class="rounded-xl border border-lab-border overflow-hidden min-h-[360px]"></div>
@@ -973,7 +983,12 @@ arduino-cli core install esp32:esp32</pre>
     if (window.QuadrupedCodeEditor && typeof window.QuadrupedCodeEditor.createCppEditor === 'function') {
       tab8Editor = window.QuadrupedCodeEditor.createCppEditor(document.getElementById('tab8CodeMirrorHost'), {
         doc: filesMap.ino.content,
-        onChange: (val) => { filesMap[activeEditorKey].content = val; }
+        onChange: (val) => {
+          filesMap[activeEditorKey].content = val;
+          if (suppressDirtyOnce) { suppressDirtyOnce = false; return; }
+          dirtyFiles[activeEditorKey] = true;
+          refreshEdDirtyDots();
+        }
       });
     }
 
@@ -981,7 +996,11 @@ arduino-cli core install esp32:esp32</pre>
       btn.addEventListener('click', () => {
         activeEditorKey = btn.dataset.edFile;
         body.querySelectorAll('[data-ed-file]').forEach(b => b.classList.toggle('ui-btn-active', b.dataset.edFile === activeEditorKey));
-        if (tab8Editor) tab8Editor.setValue(filesMap[activeEditorKey].content);
+        if (tab8Editor) {
+          suppressDirtyOnce = true;
+          tab8Editor.setValue(filesMap[activeEditorKey].content);
+          suppressDirtyOnce = false;
+        }
       });
     });
 
@@ -994,11 +1013,36 @@ arduino-cli core install esp32:esp32</pre>
       }
       const f = filesMap[activeEditorKey];
       const res = await desktop.syncToFolder(f.name, tab8Editor ? tab8Editor.getValue() : f.content);
+      if (res && res.synced) {
+        dirtyFiles[activeEditorKey] = false;
+        refreshEdDirtyDots();
+      }
       toast(res && res.synced ? `Saved ${f.name} → project folder` : 'Save failed.');
     });
     document.getElementById('tab8EdDlBtn').addEventListener('click', () => {
       const f = filesMap[activeEditorKey];
       downloadFile(f.name, tab8Editor ? tab8Editor.getValue() : f.content);
+      dirtyFiles[activeEditorKey] = false;
+      refreshEdDirtyDots();
+    });
+    document.getElementById('edExportBundleBtn').addEventListener('click', async () => {
+      if (tab8Editor) filesMap[activeEditorKey].content = tab8Editor.getValue();
+      const platformioIni = `[env:esp32dev]\nplatform = espressif32\nboard = esp32dev\nframework = arduino\nmonitor_speed = 115200\nlib_deps =\n  adafruit/Adafruit PWM Servo Driver Library\n  adafruit/Adafruit MPU6050\n`;
+      const bundle = [
+        `# Quadruped Lab — Complete Firmware Project Bundle`,
+        `## \`platformio.ini\`\n\`\`\`ini\n${platformioIni}\`\`\``,
+        ...Object.values(filesMap).map(f => `## \`${f.name}\`\n\`\`\`cpp\n${f.content.trimEnd()}\n\`\`\``)
+      ].join('\n\n');
+      downloadFile('quadruped_project_bundle.md', bundle);
+      if (desktop && cachedFolder) {
+        for (const f of Object.values(filesMap)) {
+          try { await desktop.syncToFolder(f.name, f.content); } catch (_) {}
+        }
+        try { await desktop.syncToFolder('platformio.ini', platformioIni); } catch (_) {}
+      }
+      Object.keys(dirtyFiles).forEach(k => { dirtyFiles[k] = false; });
+      refreshEdDirtyDots();
+      toast('Exported full firmware project bundle (.ino + calibration.h + poses.h + robot_config.h + platformio.ini)');
     });
     document.getElementById('tab8EdFlashBtn').addEventListener('click', () => {
       openFlashModal(filesMap.ino.name, activeEditorKey === 'ino' && tab8Editor ? tab8Editor.getValue() : filesMap.ino.content);
@@ -1164,10 +1208,6 @@ arduino-cli core install esp32:esp32</pre>
       activeSandbox3D.dispose();
       activeSandbox3D = null;
     }
-    if (keepTab !== 'wokwi' && activeWokwiBench) {
-      activeWokwiBench.dispose();
-      activeWokwiBench = null;
-    }
     if (keepTab !== 'editor' && tab8Editor) {
       tab8Editor.dispose();
       tab8Editor = null;
@@ -1196,8 +1236,10 @@ arduino-cli core install esp32:esp32</pre>
       }
     } else if (tab === 'wokwi') {
       const host = document.getElementById('wokwiBenchHost');
-      if (host && window.QuadrupedWokwiBench && typeof window.QuadrupedWokwiBench.mountWokwiBench === 'function') {
+      if (!activeWokwiBench && host && window.QuadrupedWokwiBench && typeof window.QuadrupedWokwiBench.mountWokwiBench === 'function') {
         activeWokwiBench = window.QuadrupedWokwiBench.mountWokwiBench(host);
+      } else if (activeWokwiBench && typeof activeWokwiBench.fitCanvasToViewport === 'function') {
+        requestAnimationFrame(() => activeWokwiBench.fitCanvasToViewport());
       }
     } else if (tab === 'selftest') {
       renderInlineSelfTest(detail);

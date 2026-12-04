@@ -69,13 +69,15 @@
 
   const SETTINGS_KEY = 'quadruped_lab_settings_v1';
   const DEFAULT_SETTINGS = {
-    autoScaleWindow: true,
+    autoScaleWindow: false,
     uiScalePct: 100,
     fluidLayout: true,
     sidebarWidthPx: 230,
     autoCollapseSidebar: true,
     renderDpr: 2,
-    defaultBaud: 115200
+    defaultBaud: 115200,
+    density: 'comfortable',
+    theme: 'dark'
   };
 
   function loadSettings() {
@@ -138,10 +140,25 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  const LEARN_TAB_LABELS = {
+    stages: null,
+    theory: 'Theory',
+    labs: 'Interactive Labs',
+    challenges: 'Fix-the-Circuit',
+    cheatsheet: 'C++ Cheatsheet'
+  };
+
   function updateBreadcrumb() {
     const ws = WORKSPACES[currentWorkspace];
     if (!breadcrumbEl || !ws) return;
     if (currentWorkspace === 'learn') {
+      const lhTab = window.quadrupedLearningHub && window.quadrupedLearningHub.getActiveTab
+        ? window.quadrupedLearningHub.getActiveTab()
+        : 'stages';
+      if (lhTab !== 'stages' && LEARN_TAB_LABELS[lhTab]) {
+        breadcrumbEl.textContent = `Learn / ${LEARN_TAB_LABELS[lhTab]}`;
+        return;
+      }
       const bridge = window.quadrupedAppBridge;
       const stNum = bridge ? bridge.getState().stage : 1;
       const stObj = bridge ? bridge.getStages().find(s => s.num === stNum) : null;
@@ -181,7 +198,7 @@
     applyResponsiveScale();
 
     if (contextSidebar) {
-      contextSidebar.style.width = `${Math.max(180, Math.min(320, Number(settings.sidebarWidthPx) || 230))}px`;
+      contextSidebar.style.width = `${Math.max(180, Math.min(480, Number(settings.sidebarWidthPx) || 230))}px`;
     }
 
     const tbBody = document.getElementById('toolboxBody');
@@ -200,7 +217,12 @@
       stMount.classList.toggle('mx-auto', !settings.fluidLayout);
     }
 
+    document.body.classList.toggle('density-compact', settings.density === 'compact');
+    document.body.classList.toggle('theme-oled', settings.theme === 'oled');
+    document.body.classList.toggle('theme-contrast', settings.theme === 'contrast');
+
     window.dispatchEvent(new CustomEvent('quadruped:settings-changed', { detail: { ...settings } }));
+    updateTelemetryStatusBar();
     triggerResizeSync();
   }
 
@@ -219,10 +241,24 @@
     return { ...settings };
   }
 
+  function updateTelemetryStatusBar() {
+    const metaEl = document.getElementById('statusTelemetryMeta');
+    if (!metaEl) return;
+    const baud = Number(settings.defaultBaud) || 115200;
+    const conn = usbConnected ? 'USB' : wsConnectedUrl ? 'Wi-Fi' : 'Offline';
+    metaEl.textContent = `${conn} · Baud ${baud}`;
+  }
+
+  const sidebarResizeHandle = document.getElementById('sidebarResizeHandle');
+
   function applySidebarState() {
     if (!contextSidebar) return;
     contextSidebar.classList.toggle('hidden', sidebarCollapsed);
-    contextSidebar.style.width = `${Math.max(180, Math.min(320, Number(settings.sidebarWidthPx) || 230))}px`;
+    if (sidebarResizeHandle) sidebarResizeHandle.classList.toggle('hidden', sidebarCollapsed);
+    contextSidebar.style.width = `${Math.max(180, Math.min(480, Number(settings.sidebarWidthPx) || 230))}px`;
+    const railToggle = document.getElementById('railToggleSidebarBtn');
+    if (railToggle) railToggle.setAttribute('aria-expanded', String(!sidebarCollapsed));
+    renderSubTabBar(currentWorkspace);
     triggerResizeSync();
   }
 
@@ -249,6 +285,7 @@
       const showEstop = usbConnected || Boolean(wsConnectedUrl) || driveActive;
       estop.classList.toggle('hidden', !showEstop);
     }
+    updateTelemetryStatusBar();
   }
 
   function renderSidebarNavSlot(wsKey) {
@@ -261,7 +298,7 @@
     sidebarNavSlot.innerHTML = `
       <div class="space-y-1">
         ${ws.tabs.map(t => `
-          <button type="button" data-side-subtab="${t.id}" class="w-full text-left px-3 py-2 rounded-lg border text-xs font-medium transition ${t.id === activeTab ? 'bg-sky-500/15 border-sky-400/50 text-white' : 'bg-[#121926] border-lab-border text-lab-muted hover:text-white hover:border-sky-400/40'}">
+          <button type="button" data-side-subtab="${t.id}" class="w-full text-left px-3 py-2 rounded-lg border text-xs font-medium transition ${t.id === activeTab ? 'bg-sky-500/15 border-sky-400/50 text-white' : 'bg-lab-inset border-lab-border text-lab-muted hover:text-white hover:border-sky-400/40'}">
             ${t.label}
           </button>
         `).join('')}
@@ -274,7 +311,7 @@
 
   function renderSubTabBar(wsKey) {
     const ws = WORKSPACES[wsKey];
-    if (!ws || !ws.tabs.length) {
+    if (!ws || !ws.tabs.length || !sidebarCollapsed) {
       subTabBar.classList.add('hidden');
       subTabBar.innerHTML = '';
       return;
@@ -282,7 +319,7 @@
     subTabBar.classList.remove('hidden');
     const activeTab = currentSubTab[wsKey];
     subTabBar.innerHTML = ws.tabs.map(t => `
-      <button type="button" data-top-subtab="${t.id}" class="px-3 py-1 rounded-lg border text-xs font-medium whitespace-nowrap transition ${t.id === activeTab ? 'bg-sky-500/15 border-sky-400/50 text-white' : 'bg-[#121926] border-lab-border text-lab-muted hover:text-white'}">
+      <button type="button" data-top-subtab="${t.id}" class="px-3 py-1 rounded-lg border text-xs font-medium whitespace-nowrap transition ${t.id === activeTab ? 'bg-sky-500/15 border-sky-400/50 text-white' : 'bg-lab-inset border-lab-border text-lab-muted hover:text-white'}">
         ${t.label}
       </button>
     `).join('');
@@ -307,19 +344,19 @@
 
     body.innerHTML = `
       <div class="space-y-4">
-        <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 flex flex-wrap items-center justify-between gap-2">
+        <div class="rounded-xl bg-lab-surface border border-lab-border p-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="font-bold text-base text-white">Study Library — In-App Videos, Guides &amp; Code</h2>
             <p class="text-xs text-lab-muted">Every YouTube tutorial, playlist, and guide opens strictly inside Quadruped Lab's integrated player &amp; split browser.</p>
           </div>
-          <span class="font-mono text-[11px] px-2.5 py-1 rounded-lg bg-[#121926] border border-lab-border text-lab-accent">${filtered.length} resources</span>
+          <span class="font-mono text-[11px] px-2.5 py-1 rounded-lg bg-lab-inset border border-lab-border text-lab-accent">${filtered.length} resources</span>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           ${filtered.map(r => `
-            <article class="rounded-xl bg-[#0c111a] border border-lab-border p-4 flex flex-col justify-between gap-3 hover:border-sky-400/40 transition">
+            <article class="rounded-xl bg-lab-surface border border-lab-border p-4 flex flex-col justify-between gap-3 hover:border-sky-400/40 transition">
               <div class="space-y-2">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-[#121926] border border-lab-border text-lab-amber">${r.type}</span>
+                  <span class="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-lab-inset border border-lab-border text-lab-amber">${r.type}</span>
                   <span class="font-mono text-[10px] text-lab-muted">Stage 0${r.stageNum}</span>
                 </div>
                 <h3 class="font-semibold text-sm text-white leading-snug">${r.title}</h3>
@@ -356,23 +393,23 @@
     if (subTab === 'hardware_cfg') {
       body.innerHTML = `
         <div class="space-y-4">
-          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-1">
+          <div class="rounded-xl bg-lab-surface border border-lab-border p-4 space-y-1">
             <h2 class="font-bold text-base text-white">Hardware &amp; Firmware Defaults</h2>
             <p class="text-xs text-lab-muted">Configure default serial baud rate, Arduino project sync directory, and toolchain checks.</p>
           </div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-3">
+            <div class="rounded-xl bg-lab-surface border border-lab-border p-4 space-y-3">
               <div class="font-mono text-[11px] uppercase text-lab-accent font-semibold">Serial Communication</div>
               <label class="block space-y-1.5">
                 <span class="text-xs text-lab-muted">Default Serial Baud Rate</span>
-                <select id="setDefaultBaud" class="w-full bg-[#121926] border border-lab-border rounded-lg px-3 py-2 font-mono text-xs text-white">
+                <select id="setDefaultBaud" class="w-full bg-lab-inset border border-lab-border rounded-lg px-3 py-2 font-mono text-xs text-white">
                   ${[9600, 57600, 115200, 230400, 460800, 921600].map(b => `
                     <option value="${b}" ${Number(settings.defaultBaud) === b ? 'selected' : ''}>${b} baud</option>
                   `).join('')}
                 </select>
               </label>
             </div>
-            <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-3">
+            <div class="rounded-xl bg-lab-surface border border-lab-border p-4 space-y-3">
               <div class="font-mono text-[11px] uppercase text-lab-accent font-semibold">Toolchain &amp; Project Folder</div>
               <div class="text-xs text-lab-muted">Current Folder: <strong id="setFolderName" class="text-white font-mono">Checking...</strong></div>
               <div class="flex flex-wrap gap-2">
@@ -422,6 +459,7 @@
     if (subTab === 'shortcuts') {
       const rows = [
         ['Ctrl + K', 'Open Command Search & Formula Sheet'],
+        ['Ctrl + B', 'Toggle Context Sidebar'],
         ['Ctrl + 1 .. 7', 'Switch Workspaces (Learn → Settings)'],
         ['Ctrl + = / - / 0', 'Zoom In / Out / Reset App Scale'],
         ['Mouse Wheel (Circuit)', 'Zoom Wokwi Circuit Canvas Under Cursor'],
@@ -433,16 +471,16 @@
       ];
       body.innerHTML = `
         <div class="space-y-4">
-          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-1">
+          <div class="rounded-xl bg-lab-surface border border-lab-border p-4 space-y-1">
             <h2 class="font-bold text-base text-white">Keyboard &amp; Navigation Shortcuts</h2>
             <p class="text-xs text-lab-muted">Quick controls across workspaces, Wokwi Circuit Simulator, and 3D Studio.</p>
           </div>
-          <div class="rounded-xl bg-[#0c111a] border border-lab-border overflow-hidden">
+          <div class="rounded-xl bg-lab-surface border border-lab-border overflow-hidden">
             <div class="divide-y divide-lab-border">
               ${rows.map(([k, d]) => `
                 <div class="px-4 py-2.5 flex items-center justify-between gap-4 text-xs">
                   <span class="text-lab-fg">${d}</span>
-                  <kbd class="px-2 py-0.5 rounded bg-[#121926] border border-lab-border font-mono text-[11px] text-lab-accent shrink-0">${k}</kbd>
+                  <kbd class="px-2 py-0.5 rounded bg-lab-inset border border-lab-border font-mono text-[11px] text-lab-accent shrink-0">${k}</kbd>
                 </div>
               `).join('')}
             </div>
@@ -455,11 +493,11 @@
     if (subTab === 'data') {
       body.innerHTML = `
         <div class="space-y-4">
-          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-1">
+          <div class="rounded-xl bg-lab-surface border border-lab-border p-4 space-y-1">
             <h2 class="font-bold text-base text-white">Workspace Data &amp; Reset</h2>
             <p class="text-xs text-lab-muted">Export preferences or restore default UI scaling and course state.</p>
           </div>
-          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 flex flex-wrap gap-2.5">
+          <div class="rounded-xl bg-lab-surface border border-lab-border p-4 flex flex-wrap gap-2.5">
             <button type="button" id="setExportBtn" class="ui-btn px-3.5 py-2 font-mono text-xs">Export Settings JSON</button>
             <button type="button" id="setResetDefaultsBtn" class="ui-btn-primary px-3.5 py-2 font-mono text-xs">Reset Settings to Defaults</button>
             <button type="button" id="setResetProgressBtn" class="ui-btn px-3.5 py-2 font-mono text-xs text-lab-rose">Clear Course Progress</button>
@@ -473,11 +511,39 @@
       });
       document.getElementById('setResetDefaultsBtn').addEventListener('click', () => {
         resetSettings();
-        if (bridge) bridge.showToast('Settings restored to defaults');
+        if (bridge) bridge.showToast('Settings restored to defaults', { type: 'success' });
       });
-      document.getElementById('setResetProgressBtn').addEventListener('click', () => {
-        try { localStorage.removeItem('quadruped_lab_v6_state'); } catch (_) {}
-        if (bridge) bridge.showToast('Course progress cleared — reload app to reset checklist');
+      const resetProgBtn = document.getElementById('setResetProgressBtn');
+      let confirmResetArmed = false;
+      let confirmResetTimer = null;
+      resetProgBtn.addEventListener('click', () => {
+        if (!confirmResetArmed) {
+          confirmResetArmed = true;
+          resetProgBtn.textContent = 'Click again to confirm reset';
+          resetProgBtn.className = 'px-3.5 py-2 rounded-lg border border-rose-400 bg-rose-600/25 text-rose-200 font-mono text-xs font-semibold transition';
+          clearTimeout(confirmResetTimer);
+          confirmResetTimer = setTimeout(() => {
+            confirmResetArmed = false;
+            if (document.body.contains(resetProgBtn)) {
+              resetProgBtn.textContent = 'Clear Course Progress';
+              resetProgBtn.className = 'ui-btn px-3.5 py-2 font-mono text-xs text-lab-rose';
+            }
+          }, 4000);
+          return;
+        }
+        clearTimeout(confirmResetTimer);
+        confirmResetArmed = false;
+        resetProgBtn.textContent = 'Clear Course Progress';
+        resetProgBtn.className = 'ui-btn px-3.5 py-2 font-mono text-xs text-lab-rose';
+        if (bridge && typeof bridge.resetProgress === 'function') {
+          bridge.resetProgress();
+        } else {
+          try { localStorage.removeItem('quadruped_lab_v6_state'); } catch (_) {}
+        }
+        if (window.quadrupedLearningHub && typeof window.quadrupedLearningHub.resetQuizProgress === 'function') {
+          window.quadrupedLearningHub.resetQuizProgress();
+        }
+        if (bridge) bridge.showToast('Course progress & theory quiz mastery cleared.', { type: 'success' });
       });
       return;
     }
@@ -485,16 +551,16 @@
     // Default subTab: 'display'
     body.innerHTML = `
       <div class="space-y-4">
-        <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 flex flex-wrap items-center justify-between gap-2">
+        <div class="rounded-xl bg-lab-surface border border-lab-border p-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="font-bold text-base text-white">Display, Window Scaling &amp; Layout</h2>
             <p class="text-xs text-lab-muted">Control automatic window-proportional UI zoom, fluid container width, sidebar sizing, and 3D render quality.</p>
           </div>
-          <span id="setLiveZoomOut" class="font-mono text-[11px] px-2.5 py-1 rounded-lg bg-[#121926] border border-lab-border text-lab-accent">Current Zoom: ${curZoomPct}%</span>
+          <span id="setLiveZoomOut" class="font-mono text-[11px] px-2.5 py-1 rounded-lg bg-lab-inset border border-lab-border text-lab-accent">Current Zoom: ${curZoomPct}%</span>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-4">
+          <div class="rounded-xl bg-lab-surface border border-lab-border p-4 space-y-4">
             <div class="font-mono text-[11px] uppercase text-lab-accent font-semibold">Window Scaling</div>
 
             <label class="flex items-center justify-between gap-3 cursor-pointer">
@@ -525,7 +591,7 @@
             </label>
           </div>
 
-          <div class="rounded-xl bg-[#0c111a] border border-lab-border p-4 space-y-4">
+          <div class="rounded-xl bg-lab-surface border border-lab-border p-4 space-y-4">
             <div class="font-mono text-[11px] uppercase text-lab-accent font-semibold">Sidebar &amp; 3D Studio</div>
 
             <label class="block space-y-1.5">
@@ -533,7 +599,7 @@
                 <span class="text-lab-muted">Sidebar Width</span>
                 <span id="setSidebarWVal" class="text-white">${settings.sidebarWidthPx} px</span>
               </div>
-              <input id="setSidebarWidth" type="range" min="190" max="300" step="10" value="${settings.sidebarWidthPx}" class="w-full" />
+              <input id="setSidebarWidth" type="range" min="180" max="480" step="10" value="${settings.sidebarWidthPx}" class="w-full" />
             </label>
 
             <label class="flex items-center justify-between gap-3 cursor-pointer">
@@ -555,6 +621,36 @@
                   <button type="button" data-set-dpr="${d.v}" class="ui-btn py-1.5 font-mono text-[11px] ${Number(settings.renderDpr) === d.v ? 'ui-btn-active' : ''}">${d.lbl}</button>
                 `).join('')}
               </div>
+            </div>
+
+            <div class="space-y-1.5 pt-1 border-t border-lab-border">
+              <span class="font-mono text-[11px] text-lab-muted">UI Density</span>
+              <div class="grid grid-cols-2 gap-1.5">
+                ${[
+                  { id: 'comfortable', lbl: 'Comfortable' },
+                  { id: 'compact', lbl: 'Compact' }
+                ].map(dn => `
+                  <button type="button" data-set-density="${dn.id}" class="ui-btn py-1.5 font-mono text-[11px] ${(settings.density || 'comfortable') === dn.id ? 'ui-btn-active' : ''}">${dn.lbl}</button>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="space-y-1.5 pt-1 border-t border-lab-border">
+              <span class="font-mono text-[11px] text-lab-muted">Color Theme</span>
+              <div class="grid grid-cols-3 gap-1.5">
+                ${[
+                  { id: 'dark', lbl: 'Dark Eng.' },
+                  { id: 'oled', lbl: 'OLED Black' },
+                  { id: 'contrast', lbl: 'High Contrast' }
+                ].map(th => `
+                  <button type="button" data-set-theme="${th.id}" class="ui-btn py-1.5 font-mono text-[11px] ${(settings.theme || 'dark') === th.id ? 'ui-btn-active' : ''}">${th.lbl}</button>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-lab-border flex items-center justify-between gap-2">
+              <span class="text-[11px] text-lab-muted">Onboarding Tour</span>
+              <button type="button" id="setReplayTourBtn" class="ui-btn px-3 py-1 font-mono text-[11px] text-lab-accent">Replay Guided Tour</button>
             </div>
           </div>
         </div>
@@ -600,6 +696,17 @@
       updateSettings({ renderDpr: Number(btn.dataset.setDpr) });
       renderSettingsView('display');
     }));
+    body.querySelectorAll('[data-set-density]').forEach(btn => btn.addEventListener('click', () => {
+      updateSettings({ density: btn.dataset.setDensity });
+      renderSettingsView('display');
+    }));
+    body.querySelectorAll('[data-set-theme]').forEach(btn => btn.addEventListener('click', () => {
+      updateSettings({ theme: btn.dataset.setTheme });
+      renderSettingsView('display');
+    }));
+    document.getElementById('setReplayTourBtn')?.addEventListener('click', () => {
+      startGuidedTour(true);
+    });
   }
 
   function setWorkspace(wsKey, subTabId) {
@@ -620,9 +727,12 @@
       bridge.closeToolbox();
     }
 
-    // Highlight active rail icon
+    // Highlight active rail icon & set aria-current="page"
     document.querySelectorAll('#activityRail [data-workspace]').forEach(btn => {
-      btn.classList.toggle('activity-btn-active', btn.dataset.workspace === wsKey);
+      const isActive = btn.dataset.workspace === wsKey;
+      btn.classList.toggle('activity-btn-active', isActive);
+      if (isActive) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
     });
 
     // Update Context Sidebar slot
@@ -636,6 +746,14 @@
     learnPane.classList.toggle('hidden', wsKey !== 'learn');
     studio3dPane.classList.toggle('hidden', wsKey !== 'studio3d');
     toolboxPane.classList.toggle('hidden', wsKey === 'learn' || wsKey === 'studio3d');
+    const isWokwiActive = wsKey === 'hardware' && currentSubTab.hardware === 'wokwi';
+    toolboxPane.classList.toggle('overflow-hidden', isWokwiActive);
+    toolboxPane.classList.toggle('flex', isWokwiActive);
+    toolboxPane.classList.toggle('flex-col', isWokwiActive);
+    toolboxPane.classList.toggle('overflow-y-auto', !isWokwiActive);
+    toolboxPane.classList.toggle('p-2.5', isWokwiActive);
+    toolboxPane.classList.toggle('p-4', !isWokwiActive);
+    toolboxPane.classList.toggle('sm:p-5', !isWokwiActive);
     renderSubTabBar(wsKey);
 
     // Cleanly dispose off-screen WebGL contexts / render workspace content
@@ -702,31 +820,58 @@
     btn.addEventListener('click', () => setWorkspace(btn.dataset.workspace));
   });
 
-  // Sidebar collapse buttons
+  // Sidebar collapse button
   const toggleSidebar = () => {
     sidebarCollapsed = !sidebarCollapsed;
     applySidebarState();
   };
-  document.getElementById('toggleSidebarBtn').addEventListener('click', toggleSidebar);
-  document.getElementById('railToggleSidebarBtn').addEventListener('click', toggleSidebar);
+  const sideToggleEl = document.getElementById('toggleSidebarBtn');
+  if (sideToggleEl) sideToggleEl.addEventListener('click', toggleSidebar);
+  const railToggleEl = document.getElementById('railToggleSidebarBtn');
+  if (railToggleEl) railToggleEl.addEventListener('click', toggleSidebar);
 
   // Learn Quick Jump Links
   document.querySelectorAll('#learnJumpLinks [data-jump]').forEach(btn => {
     btn.addEventListener('click', () => {
       const key = btn.dataset.jump;
-      const mount = document.getElementById('stageMount');
-      if (!mount) return;
-      let target = mount;
-      if (key === 'overview') target = mount.children[0] || mount;
-      else if (key === 'build') target = mount.querySelector('details');
-      else if (key === 'sim') target = mount.querySelector('.sim-canvas')?.closest('section');
-      else if (key === 'lessons') target = mount.querySelector('.lesson-header')?.closest('section');
-      else if (key === 'quiz') target = mount.querySelector('.quiz-opt')?.closest('section');
-      else if (key === 'notebook') target = document.getElementById('stageNotes')?.closest('section');
-      if (target && target.scrollIntoView) {
-        if (key === 'build' && target.tagName === 'DETAILS') target.open = true;
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (currentWorkspace !== 'learn') setWorkspace('learn');
+      if (window.quadrupedLearningHub && window.quadrupedLearningHub.getActiveTab && window.quadrupedLearningHub.getActiveTab() !== 'stages') {
+        window.quadrupedLearningHub.setTab('stages');
       }
+
+      const scrollPane = document.getElementById('learnScrollPane');
+      const mount = document.getElementById('stageMount');
+      if (!mount || !scrollPane) return;
+
+      let target = mount.querySelector(`[data-stage-section="${key}"]`);
+      if (!target) {
+        if (key === 'overview') target = mount.children[0] || mount;
+        else if (key === 'build') target = mount.querySelector('details');
+        else if (key === 'sim') target = mount.querySelector('.sim-canvas')?.closest('section');
+        else if (key === 'lessons') target = mount.querySelector('.lesson-header')?.closest('section');
+        else if (key === 'quiz') target = mount.querySelector('.quiz-opt')?.closest('section');
+        else if (key === 'notebook') target = document.getElementById('stageNotes')?.closest('section');
+      }
+      if (!target) return;
+
+      if (key === 'build' && target.tagName === 'DETAILS') target.open = true;
+
+      document.querySelectorAll('#learnJumpLinks [data-jump]').forEach(b => {
+        b.classList.toggle('border-sky-400', b === btn);
+        b.classList.toggle('text-sky-300', b === btn);
+      });
+
+      requestAnimationFrame(() => {
+        const navBar = document.getElementById('learningHubBar');
+        const stickyOffset = (navBar ? navBar.offsetHeight : 0) + 12;
+        const paneRect = scrollPane.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const targetTop = Math.max(0, scrollPane.scrollTop + (targetRect.top - paneRect.top) - stickyOffset);
+        scrollPane.scrollTo({ top: targetTop, behavior: 'smooth' });
+        if (typeof target.scrollIntoView === 'function' && scrollPane.scrollHeight <= scrollPane.clientHeight) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
     });
   });
 
@@ -780,6 +925,74 @@
     document.getElementById('bottomConsoleLog').innerHTML = '';
   });
 
+  // Interactive Bottom Console Command Input & ↑/↓ History
+  const bottomCmdInp = document.getElementById('bottomConsoleInput');
+  const bottomCmdSend = document.getElementById('bottomConsoleSendBtn');
+  const cmdHistory = [];
+  let cmdHistIdx = -1;
+  async function sendBottomConsoleCmd() {
+    if (!bottomCmdInp) return;
+    const raw = bottomCmdInp.value.trim();
+    if (!raw) return;
+    cmdHistory.unshift(raw);
+    if (cmdHistory.length > 40) cmdHistory.pop();
+    cmdHistIdx = -1;
+    bottomCmdInp.value = '';
+    const bridge = window.quadrupedAppBridge;
+    const ok = bridge && typeof bridge.sendSerialLine === 'function' ? await bridge.sendSerialLine(raw) : false;
+    appendConsoleLine(`TX > ${raw}${ok ? '' : ' (no USB link — Demo/offline)'}`, ok ? 'accent' : 'amber');
+  }
+  if (bottomCmdSend) bottomCmdSend.addEventListener('click', sendBottomConsoleCmd);
+  if (bottomCmdInp) {
+    bottomCmdInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendBottomConsoleCmd();
+      } else if (e.key === 'ArrowUp') {
+        if (!cmdHistory.length) return;
+        e.preventDefault();
+        cmdHistIdx = Math.min(cmdHistory.length - 1, cmdHistIdx + 1);
+        bottomCmdInp.value = cmdHistory[cmdHistIdx] || '';
+      } else if (e.key === 'ArrowDown') {
+        if (!cmdHistory.length) return;
+        e.preventDefault();
+        cmdHistIdx = Math.max(-1, cmdHistIdx - 1);
+        bottomCmdInp.value = cmdHistIdx >= 0 ? cmdHistory[cmdHistIdx] : '';
+      }
+    });
+  }
+
+  if (sidebarResizeHandle && contextSidebar) {
+    sidebarResizeHandle.addEventListener('mousedown', (downEvt) => {
+      downEvt.preventDefault();
+      const startX = downEvt.clientX;
+      const startW = contextSidebar.getBoundingClientRect().width || Number(settings.sidebarWidthPx) || 230;
+      const prevTrans = contextSidebar.style.transition;
+      contextSidebar.style.transition = 'none';
+      document.body.classList.add('is-dragging-overlay');
+      const onMove = (moveEvt) => {
+        const nextW = Math.max(180, Math.min(480, Math.round(startW + (moveEvt.clientX - startX))));
+        contextSidebar.style.width = `${nextW}px`;
+        settings.sidebarWidthPx = nextW;
+        const lbl = document.getElementById('setSidebarWVal');
+        const rng = document.getElementById('setSidebarWidth');
+        if (lbl) lbl.textContent = `${nextW} px`;
+        if (rng) rng.value = String(nextW);
+        triggerResizeSync();
+      };
+      const onUp = () => {
+        contextSidebar.style.transition = prevTrans;
+        document.body.classList.remove('is-dragging-overlay');
+        saveSettings();
+        triggerResizeSync();
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+  }
+
   bottomResizeHandle.addEventListener('mousedown', (downEvt) => {
     downEvt.preventDefault();
     const startY = downEvt.clientY;
@@ -819,6 +1032,9 @@
   window.addEventListener('quadruped:stage-rendered', () => {
     if (currentWorkspace === 'learn') updateBreadcrumb();
   });
+  window.addEventListener('quadruped:learn-tab-changed', () => {
+    if (currentWorkspace === 'learn') updateBreadcrumb();
+  });
   window.addEventListener('quadruped:sandbox-mode', (e) => {
     if (e.detail && e.detail.mode) {
       current3dMode = e.detail.mode;
@@ -837,9 +1053,35 @@
     driveActive = Boolean(e.detail && e.detail.active);
     updateHardwareTopBar();
   });
+  let lastTelemSampleAt = 0;
+  let smoothedTelemHz = 0;
+  function updateLiveTelemetryPills(line) {
+    const pillsEl = document.getElementById('statusTelemetryPills');
+    const pEl = document.getElementById('statusPitchPill');
+    const rEl = document.getElementById('statusRollPill');
+    const hzEl = document.getElementById('statusHzPill');
+    if (!pillsEl || !pEl || !rEl || !hzEl) return;
+    const mP = line.match(/P(?:itch)?\s*[:=]\s*([-+]?\d+(?:\.\d+)?)/i);
+    const mR = line.match(/R(?:oll)?\s*[:=]\s*([-+]?\d+(?:\.\d+)?)/i);
+    const now = performance.now();
+    if (lastTelemSampleAt > 0) {
+      const dt = (now - lastTelemSampleAt) / 1000;
+      if (dt > 0.002 && dt < 3) {
+        const instHz = 1 / dt;
+        smoothedTelemHz = smoothedTelemHz ? smoothedTelemHz * 0.7 + instHz * 0.3 : instHz;
+      }
+    }
+    lastTelemSampleAt = now;
+    pillsEl.classList.remove('hidden');
+    if (mP) pEl.textContent = `Pitch ${Number(mP[1]).toFixed(1)}°`;
+    if (mR) rEl.textContent = `Roll ${Number(mR[1]).toFixed(1)}°`;
+    hzEl.textContent = `${Math.round(smoothedTelemHz || 20)} Hz`;
+  }
+
   window.addEventListener('quadruped:telemetry-line', (e) => {
     if (e.detail && e.detail.line && e.detail.source !== 'sim-twin') {
       appendConsoleLine(e.detail.line, e.detail.source === 'usb' ? 'accent' : 'emerald');
+      updateLiveTelemetryPills(String(e.detail.line));
     }
   });
   window.addEventListener('quadruped:console-log', (e) => {
@@ -855,6 +1097,11 @@
   window.addEventListener('keydown', e => {
     if (!(e.ctrlKey || e.metaKey)) return;
     const key = e.key;
+    if (key.toLowerCase() === 'b' && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      toggleSidebar();
+      return;
+    }
     if (key >= '1' && key <= '7') {
       const order = ['learn', 'studio3d', 'hardware', 'motion', 'firmware', 'library', 'settings'];
       const ws = order[Number(key) - 1];
@@ -884,10 +1131,89 @@
     }
   });
 
+  // Lightweight 4-Step First-Run Guided Tour
+  const TOUR_KEY = 'quadruped_lab_tour_done_v1';
+  function startGuidedTour(force) {
+    if (!force) {
+      try { if (localStorage.getItem(TOUR_KEY) === '1') return; } catch (_) {}
+    }
+    const existing = document.getElementById('guidedTourOverlay');
+    if (existing) existing.remove();
+
+    const steps = [
+      { sel: '#activityRail', title: '1 / 4 · Workspace Rail', body: 'Switch seamlessly between Learn stages, full-viewport 3D Studio, Hardware Wokwi bench, Motion calibration, Firmware, and Settings (Ctrl+1..7).' },
+      { sel: '#openSearchDesk', title: '2 / 4 · Ctrl+K Command Palette', body: 'Search any lesson, ESP32 pin, formula, Fix-the-Circuit lab, or workspace action from anywhere using Ctrl+K.' },
+      { sel: '#activityRail [data-workspace="hardware"]', title: '3 / 4 · Wokwi Wiring Bench', body: 'Wire 59 parts virtually with Auto-Fix, Auto-Wire, Electrical Rule Checks, and Virtual Oscilloscope before powering real hardware.' },
+      { sel: '#activityRail [data-workspace="studio3d"]', title: '4 / 4 · 3D Studio Twin', body: 'Design frames, inspect center-of-gravity support polygons, and test creep, trot, and bound gaits across obstacles in 3D.' }
+    ];
+    let stepIdx = 0;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'guidedTourOverlay';
+    overlay.className = 'fixed inset-0 z-[105] bg-black/55 backdrop-blur-[1px]';
+    overlay.innerHTML = `
+      <div id="guidedTourRing" class="fixed pointer-events-none rounded-xl border-2 border-sky-400 shadow-[0_0_0_9999px_rgba(0,0,0,0.55),0_0_24px_rgba(56,189,248,0.6)] transition-all duration-200"></div>
+      <div id="guidedTourCard" role="dialog" aria-label="Guided Tour" class="fixed z-10 w-80 max-w-[90vw] rounded-2xl bg-lab-surface border border-sky-400/70 p-4 shadow-2xl space-y-2.5">
+        <div id="guidedTourTitle" class="font-mono text-xs font-bold text-lab-accent"></div>
+        <p id="guidedTourBody" class="text-xs text-lab-fg leading-relaxed"></p>
+        <div class="flex items-center justify-between pt-1">
+          <button type="button" id="tourSkipBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px] text-lab-muted">Skip</button>
+          <div class="flex items-center gap-1.5">
+            <button type="button" id="tourPrevBtn" class="ui-btn px-2.5 py-1 font-mono text-[11px]">Back</button>
+            <button type="button" id="tourNextBtn" class="ui-btn-primary px-3 py-1 font-mono text-[11px] font-semibold">Next →</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const closeTour = () => {
+      try { localStorage.setItem(TOUR_KEY, '1'); } catch (_) {}
+      window.removeEventListener('keydown', onTourKey);
+      overlay.remove();
+    };
+    const renderStep = () => {
+      const s = steps[stepIdx];
+      const target = document.querySelector(s.sel);
+      const rect = target ? target.getBoundingClientRect() : { left: 24, top: 64, width: 120, height: 48, right: 144, bottom: 112 };
+      const ring = document.getElementById('guidedTourRing');
+      const card = document.getElementById('guidedTourCard');
+      document.getElementById('guidedTourTitle').textContent = s.title;
+      document.getElementById('guidedTourBody').textContent = s.body;
+      document.getElementById('tourPrevBtn').classList.toggle('hidden', stepIdx === 0);
+      document.getElementById('tourNextBtn').textContent = stepIdx === steps.length - 1 ? 'Done ✓' : 'Next →';
+      if (ring) {
+        ring.style.left = `${Math.max(4, rect.left - 4)}px`;
+        ring.style.top = `${Math.max(4, rect.top - 4)}px`;
+        ring.style.width = `${Math.max(32, rect.width + 8)}px`;
+        ring.style.height = `${Math.max(32, rect.height + 8)}px`;
+      }
+      if (card) {
+        const cw = 320;
+        const left = Math.min(window.innerWidth - cw - 16, Math.max(16, rect.right + 14 > window.innerWidth - cw ? rect.left : rect.right + 14));
+        const top = Math.min(window.innerHeight - 190, Math.max(54, rect.bottom + 12 > window.innerHeight - 190 ? rect.top : rect.bottom + 12));
+        card.style.left = `${left}px`;
+        card.style.top = `${top}px`;
+      }
+    };
+    const onTourKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); closeTour(); }
+    };
+    window.addEventListener('keydown', onTourKey);
+    document.getElementById('tourSkipBtn').addEventListener('click', closeTour);
+    document.getElementById('tourPrevBtn').addEventListener('click', () => { if (stepIdx > 0) { stepIdx--; renderStep(); } });
+    document.getElementById('tourNextBtn').addEventListener('click', () => {
+      if (stepIdx < steps.length - 1) { stepIdx++; renderStep(); }
+      else closeTour();
+    });
+    renderStep();
+  }
+
   applySidebarState();
   applySettings();
   updateBreadcrumb();
   updateHardwareTopBar();
+  setTimeout(() => startGuidedTour(false), 650);
 
   window.quadrupedStudioShell = {
     setWorkspace,
@@ -899,6 +1225,7 @@
     setBottomConsole,
     appendConsoleLine,
     syncFolderStatusLabel,
+    startGuidedTour,
     getSettings: () => ({ ...settings }),
     updateSettings,
     resetSettings,

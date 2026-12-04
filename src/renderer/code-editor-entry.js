@@ -19,7 +19,7 @@ const labTheme = EditorView.theme({
   },
   '.cm-scroller': {
     overflow: 'auto',
-    maxHeight: '320px'
+    height: '100%'
   },
   '.cm-gutters': {
     backgroundColor: '#0f172a',

@@ -74,6 +74,7 @@
     "@lezer/highlight": "^1.2.5",
     "@resvg/resvg-js": "^2.6.2",
     "@wokwi/elements": "^1.9.2",
+    "cannon-es": "^0.20.0",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",

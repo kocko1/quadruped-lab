@@ -50,12 +50,21 @@ npm run package:linux # Build Linux AppImage in dist/
 │       ├── studio-shell.js   # Multi-workspace desktop shell
 │       ├── desktop-shell.js  # In-app link/video viewer & WebSerial bridge
 │       ├── bench-upgrades.js # Calibration, self-test, OTA, plotter & pose UI
+│       ├── learning-hub.js   # Learning Hub tracks, theory lessons & quizzes
 │       ├── sandbox3d-entry.js# Three.js 3D quadruped builder, wiring & walk simulator
+│       ├── sandbox3d-physics.js        # cannon-es rigid-body physics world for the 3D Studio
+│       ├── sandbox3d-mcu-runtime.js    # ESP32/Arduino firmware presets & runtime for the 3D Studio
+│       ├── sandbox3d-circuit-import.js # Imports Wokwi bench circuits as 3D hardware models
 │       ├── wokwi-bench-entry.js # Wokwi elements interactive wiring workbench
+│       ├── wokwi-sim-engine.js  # Arduino/ESP32 C++ sketch transpiler & simulation runner
+│       ├── wokwi-bench-tools.js # Code generator, power budget, BOM/SVG export, plotter & logic analyzer
+│       ├── wokwi-erc-presets.js # Robotics presets, electrical rule check & part spec badges
+│       ├── wokwi-learn-data.js  # Component guides, sketch explainer & fault coach data
 │       ├── stl-viewer-entry.js
 │       ├── code-editor-entry.js
 │       └── input.css
 ├── package.json
+├── start.bat                 # Windows shortcut for npm run dev
 └── tailwind.config.js
 ```
 
