@@ -5,8 +5,13 @@ Desktop robotics workbench for designing, wiring, programming, calibrating, and 
 ## Features
 
 - **Launcher**: the app opens on a robot chooser, the quadruped dog lab or the RC car simulator. "Skip this screen next time" remembers the choice, and the Robots button in either page brings the chooser back.
-- **RC car simulator (MuJoCo)**: a sprung 1.3 kg car on four tyres with a DS3218 steering servo, a 130, 370 or 3650 brushless motor through an open differential, an ESC with current limit and brake, and a 2S or 3S LiPo that sags under load. 4WD or rear-wheel drive. Drive it with WASD or the arrow keys, or hand over to the autopilot, which steers with three VL53L0X time-of-flight sensors and reverses and turns when boxed in. Four courses: an obstacle arena, a slalom, a ramp jump and rough ground, with live speed, current, battery and tilt plots.
-- **RC car build & learn**: a parts list (with the parts people most often get wrong), a wiring diagram and pin table, a 10-step assembly checklist that remembers your progress, seven lessons with knowledge checks (drivetrain, motors and ESCs, LiPo safety, steering, time-of-flight sensors, the autopilot, failsafes), a troubleshooting table, and the ESP32 firmware: Wi-Fi drive page, three VL53L0X sensors, ESC reverse handling, battery cut-off and the same autopilot as the simulator.
+- **RC car simulator (MuJoCo)**: a sprung 1.2–1.3 kg car with its mass placed part by part (battery low in the tub, motor at the back, body shell on top), four tyres, a DS3218 steering servo, a 130, 370 or 3650 brushless motor through an open differential, a car ESC that brakes and only reverses after brake-neutral-reverse, and a 2S or 3S LiPo that sags under load. 4WD or rear-wheel drive. The control loop is the ESP32 firmware's (`car-autopilot.js`): four VL53L0X sensors (three on the bumper, one high to tell ramps from walls) and an MPU6050. It estimates its own speed without wheel sensors, brakes for walls in time, meets ramps square and eases over crests, levels the car in the air, limits steering by speed, and stops wheelies and rollovers. Driver assists (switchable) work in manual driving too, including emergency braking. Four courses: an obstacle arena, a slalom, a ramp jump and rough ground.
+- **RC car workspaces**: the car has the same shell as the dog lab: activity rail, context sidebar, Ctrl+K search, USB status and E-STOP, a serial console and a status bar.
+  - **Learn**: seven lessons with knowledge checks (drivetrain, motors and ESCs, LiPo safety, steering, time-of-flight sensors, the autopilot, failsafes).
+  - **Simulator**: the MuJoCo car above.
+  - **Hardware**: parts list with what you already own, wiring diagram and pin table, a 10-step assembly checklist, calculators (run time, C rating, battery divider, wire size) and troubleshooting.
+  - **Setup**: steering trim and end points, ESC range, throttle limit, battery cut-off, Wi-Fi name and autopilot distances, with a steering preview. Trim, range and throttle limit can be tried live on a connected car.
+  - **Firmware**: the ESP32 sketch built from the Setup values in a code editor, compile and USB upload through `arduino-cli`, keyboard driving and autopilot over USB, and live ToF, throttle, steering and battery plots. The sketch also serves a Wi-Fi drive page for a phone.
 - **3D Studio (Three.js)**
   - **Frame & Leg Builder**: Adjust chassis dimensions, deck spacing, PLA+/PETG/Carbon Fiber mass, thigh/shin lengths (`L1`/`L2`), knee geometry (dog vs. insect), and servo class (`MG90S`, `MG996R`, `DS3218`), and export `robot_config.h`.
   - **Component Layout & CoG**: Place and swap all 8 onboard electronics modules across top, bottom, and under-belly slots with real-time Center of Gravity tracking, support polygon margin checks, preset layouts, and hover component descriptions.
@@ -56,10 +61,12 @@ npm run package:linux # Build Linux AppImage in dist/
 │   └── renderer/
 │       ├── launcher.html     # Start screen: choose the robot dog lab or the RC car simulator
 │       ├── index.html        # Application UI and curriculum workspace
-│       ├── car.html          # RC car simulator page
+│       ├── car.html          # RC car app shell (same layout as the dog lab)
+│       ├── car-app.js        # RC car workspaces: Learn, Simulator, Hardware, Setup, Firmware; USB serial
 │       ├── car-sim-entry.js  # RC car simulator view: 3D, keyboard driving, autopilot & plots
-│       ├── car-learn.js      # RC car build & learn: parts, wiring, assembly, lessons, troubleshooting
-│       ├── car-firmware.js   # RC car ESP32 Arduino sketch (Wi-Fi drive, ToF autopilot, failsafes)
+│       ├── car-learn.js      # RC car content: parts, wiring, assembly, lessons, troubleshooting
+│       ├── car-autopilot.js  # RC car control loop: speed estimate, assists, autopilot (the firmware mirrors it)
+│       ├── car-firmware.js   # RC car ESP32 sketch generator (Wi-Fi + USB drive, ToF + IMU control loop, failsafes)
 │       ├── sandbox3d-mujoco-car.js     # MuJoCo RC car: MJCF model, motor/ESC/LiPo, ToF sensors, autopilot & courses
 │       ├── mujoco-loader.js            # Loads the MuJoCo WebAssembly module in the app pages
 │       ├── studio-shell.js   # Multi-workspace desktop shell

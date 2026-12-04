@@ -1,17 +1,16 @@
-// RC car simulator page: the MuJoCo car, keyboard driving, the ToF autopilot and live telemetry.
+// RC car simulator workspace: the MuJoCo car, keyboard driving, the ToF autopilot and live telemetry.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { loadMujocoInPage } from './mujoco-loader.js';
-import { initCarPhysics, createCar, MOTORS, BATTERIES, COURSES } from './sandbox3d-mujoco-car.js';
+import { initCarPhysics, createCar, MOTORS, BATTERIES, COURSES, TOF_SENSORS } from './sandbox3d-mujoco-car.js';
 import { drawPlot, esc } from './bench-plot.js';
-import { mountCarLearn } from './car-learn.js';
 
 const PLOT_SECONDS = 10;
 const KEY_STEER_RATE = 4;     // 1/s: how fast the keyboard steering reaches full lock
 const KEY_THROTTLE_RATE = 3;  // 1/s
 
 export function mountCarSim(hostEl) {
-  const cfg = { course: 'arena', motorId: 'brushed370', batteryId: 'lipo2s', drive: '4wd', maxThrottle: 0.6, timeScale: 1 };
+  const cfg = { course: 'arena', motorId: 'brushed370', batteryId: 'lipo2s', drive: '4wd', maxThrottle: 0.6, timeScale: 1, assist: true };
   const sel = 'rounded-md bg-lab-inset border border-lab-border px-2 py-1 text-lab-fg';
   const opt = (obj) => Object.entries(obj).map(([id, o]) => `<option value="${id}">${esc(o.label)}</option>`).join('');
   hostEl.innerHTML = `
@@ -28,6 +27,7 @@ export function mountCarSim(hostEl) {
           <button type="button" data-c="pause" class="ui-btn px-3 py-1.5 text-xs">Pause</button>
           <button type="button" data-c="slow" class="ui-btn px-3 py-1.5 text-xs">Slow motion</button>
           <button type="button" data-c="cam" class="ui-btn px-3 py-1.5 text-xs">Camera: chase</button>
+          <button type="button" data-c="assist" class="ui-btn px-3 py-1.5 text-xs" title="Throttle ramp, anti-wheelie, steering limit, rollover guard, ramp and crest limits, pitch control in the air, emergency braking">Driver assist: on</button>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
           <label class="flex flex-col gap-1 text-lab-muted">Course<select data-cfg="course" class="${sel}">${opt(COURSES)}</select></label>
@@ -38,7 +38,7 @@ export function mountCarSim(hostEl) {
             <input data-c="lim" type="range" min="10" max="100" step="5">
           </label>
         </div>
-        <p class="text-[10px] text-lab-muted">MuJoCo physics: a sprung chassis on four tyres, a DS3218 steering servo, the drive motor through an open differential, an ESC with current limit and brake, and a LiPo whose voltage sags under load. The autopilot is what the ESP32 firmware would run: three VL53L0X time-of-flight sensors on the front bumper (2 m range, ~30 Hz), slow down near obstacles, steer toward open space, reverse and turn when boxed in. Course, motor, battery and drive changes restart the run.</p>
+        <p class="text-[10px] text-lab-muted">MuJoCo physics: a sprung 1.2–1.3 kg car with its mass placed part by part (battery low in the tub, motor at the back), four tyres, a DS3218 steering servo, the motor through an open differential, a car ESC that brakes and only reverses after brake-neutral-reverse, and a LiPo that sags under load. The control loop is the ESP32 firmware's: four VL53L0X sensors (three on the bumper, one high to tell ramps from walls) and an MPU6050. It estimates its own speed, brakes for walls in time, meets ramps square and eases over crests, levels the car in the air, and stops wheelies and rollovers. Course, motor, battery and drive changes restart the run.</p>
       </div>
       <div class="flex flex-col gap-2 min-w-0">
         <div data-c="verdict" class="rounded-xl border border-lab-border bg-lab-inset px-3 py-2 text-xs text-lab-muted">Waiting for physics…</div>
@@ -57,6 +57,8 @@ export function mountCarSim(hostEl) {
   const tofEl = q('[data-c="tof"]');
   const autoBtn = q('[data-c="auto"]');
   const camBtn = q('[data-c="cam"]');
+  const assistBtn = q('[data-c="assist"]');
+  assistBtn.addEventListener('click', () => { cfg.assist = !cfg.assist; syncInputs(); });
   const limInput = q('[data-c="lim"]');
   const limVal = q('[data-c="limVal"]');
   const plots = { speed: q('[data-plot="speed"]'), power: q('[data-plot="power"]'), tilt: q('[data-plot="tilt"]') };
@@ -73,6 +75,8 @@ export function mountCarSim(hostEl) {
     autoBtn.textContent = `Autopilot: ${autopilot ? 'on' : 'off'}`;
     autoBtn.classList.toggle('ui-btn-active', autopilot);
     camBtn.textContent = `Camera: ${chase ? 'chase' : 'orbit'}`;
+    assistBtn.textContent = `Driver assist: ${cfg.assist ? 'on' : 'off'}`;
+    assistBtn.classList.toggle('ui-btn-active', cfg.assist);
   }
   hostEl.querySelectorAll('[data-cfg]').forEach((el) => {
     el.value = cfg[el.dataset.cfg];
@@ -217,7 +221,7 @@ export function mountCarSim(hostEl) {
       carGroup.add(g);
       wheelGroups.push(g);
     }
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < TOF_SENSORS.length; i++) {
       const lg = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0)]);
       const line = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85 }));
       carGroup.add(line);
@@ -318,8 +322,11 @@ export function mountCarSim(hostEl) {
     } else if (st.autopilot) {
       msg = st.backingOut ? 'Autopilot: boxed in, reversing out.' : st.autopilotMode === 'turn' ? 'Autopilot: turning toward open space.' : 'Autopilot: driving, steering around obstacles with the ToF sensors.';
     } else {
-      msg = 'Manual driving. Press P to hand over to the autopilot.';
+      msg = cfg.assist ? 'Manual driving with driver assists. Press P to hand over to the autopilot.' : 'Manual driving, assists off: nothing stops a wheelie or a rollover.';
     }
+    const ASSIST_LABELS = { autoBrake: 'emergency brake', wheelie: 'anti-wheelie', rollGuard: 'rollover guard', steerLimited: 'steering limited for speed', rampAhead: 'ramp ahead', onRamp: 'on a ramp', downhill: 'downhill', crest: 'easing over the crest', airborne: 'in the air: levelling with throttle and brake', braking: 'braking' };
+    const active = Object.keys(ASSIST_LABELS).filter(k => st.assists && st.assists[k]);
+    if (active.length && !st.upsideDown) msg += ' ' + active.map(k => ASSIST_LABELS[k]).join(' · ') + '.';
     if (st.batteryPct < 20) {
       cls = 'text-lab-amber';
       msg += ' Battery low: a LiPo should not go below 3.3 V per cell.';
@@ -328,7 +335,7 @@ export function mountCarSim(hostEl) {
     verdictEl.innerHTML = `<span class="${cls} font-semibold">${esc(msg)}</span>
       <span class="block mt-1 font-mono text-[11px] text-lab-muted">
         ${esc(g.motor.label)} · ${esc(g.battery.label)} · ${g.drive.toUpperCase()} · ${g.totalMassKg.toFixed(2)} kg ·
-        top ${run.topKmh.toFixed(1)} km/h · ${st.odometerM.toFixed(1)} m driven · ${st.collisions} hits${air}
+        top ${run.topKmh.toFixed(1)} km/h · firmware's speed estimate ${st.vEstMs.toFixed(1)} m/s (real ${st.speedMs.toFixed(1)}) · ${st.odometerM.toFixed(1)} m driven · ${st.collisions} hits${air}
       </span>
       <span class="block mt-1 font-mono text-[11px] text-lab-muted">
         Battery ${st.batteryV.toFixed(2)} V (${(st.batteryV / g.battery.cells).toFixed(2)} V/cell, low ${run.minV.toFixed(2)} V) · ${st.batteryPct.toFixed(0)} % · ${st.mAhUsed.toFixed(0)} mAh used ·
@@ -375,9 +382,7 @@ export function mountCarSim(hostEl) {
       if (autopilot) {
         car.setDrive({ autopilot: true, maxThrottle: cfg.maxThrottle });
       } else {
-        const sp = car.getState().speedMs;
-        const thr = braking ? (Math.abs(sp) > 0.1 ? -Math.sign(sp) : 0) : manual.throttle;
-        car.setDrive({ autopilot: false, throttle: thr, steer: manual.steer, maxThrottle: cfg.maxThrottle });
+        car.setDrive({ autopilot: false, brake: braking, throttle: braking ? 0 : manual.throttle, steer: manual.steer, maxThrottle: cfg.maxThrottle, assist: cfg.assist });
       }
       car.step(dt);
       const st = car.getState();
@@ -427,8 +432,9 @@ export function mountCarSim(hostEl) {
         uiAccum = 0;
         hudEl.innerHTML = `<div class="text-2xl font-bold text-white">${Math.abs(st.speedKmh).toFixed(1)}<span class="text-xs text-lab-muted"> km/h</span></div>
           <div class="text-[11px] ${st.batteryPct < 20 ? 'text-lab-amber' : 'text-lab-muted'}">${st.batteryV.toFixed(2)} V · ${st.currentA.toFixed(1)} A</div>
-          <div class="text-[11px] ${st.autopilot ? 'text-amber-300' : 'text-lab-muted'}">${st.autopilot ? 'AUTOPILOT' : 'MANUAL'}${st.airborne ? ' · AIRBORNE' : ''}</div>`;
-        tofEl.innerHTML = `<div class="text-[10px] uppercase text-lab-muted font-semibold">VL53L0X time-of-flight sensors</div>${st.tof.map(tofRow).join('')}`;
+          <div class="text-[11px] ${st.autopilot ? 'text-amber-300' : 'text-lab-muted'}">${st.autopilot ? 'AUTOPILOT' : 'MANUAL'}${st.airborne ? ' · AIRBORNE' : ''}</div>
+          ${st.assists && st.assists.autoBrake ? '<div class="text-[11px] text-rose-300">AUTO BRAKE</div>' : st.assists && (st.assists.wheelie || st.assists.rollGuard) ? '<div class="text-[11px] text-amber-300">STABILITY</div>' : st.assists && (st.assists.onRamp || st.assists.rampAhead) ? '<div class="text-[11px] text-sky-300">RAMP</div>' : ''}`;
+        tofEl.innerHTML = `<div class="text-[10px] uppercase text-lab-muted font-semibold">VL53L0X time-of-flight sensors (the high one tells a ramp from a wall)</div>${st.tof.map(tofRow).join('')}`;
         verdict(st);
         statusEl.textContent = `${COURSES[cfg.course].label} · t ${st.t.toFixed(1)} s${cfg.timeScale !== 1 ? ' · slow motion' : ''}`;
       }
@@ -459,36 +465,4 @@ export function mountCarSim(hostEl) {
       hostEl.innerHTML = '';
     }
   };
-}
-
-if (typeof document !== 'undefined') {
-  const start = () => {
-    const host = document.getElementById('carApp');
-    if (!host || host.dataset.mounted) return;
-    host.dataset.mounted = '1';
-    const TAB_KEY = 'quadruped_lab_car_tab_v1';
-    host.innerHTML = `
-      <div class="sticky top-0 z-20 flex gap-1.5 px-3 pt-3 pb-2 bg-lab-bg border-b border-lab-border">
-        <button type="button" data-tab="sim" class="ui-btn px-3 py-1.5 text-xs">Simulator</button>
-        <button type="button" data-tab="learn" class="ui-btn px-3 py-1.5 text-xs">Build &amp; learn</button>
-      </div>
-      <div data-pane="sim"></div>
-      <div data-pane="learn" class="hidden"></div>`;
-    const panes = { sim: host.querySelector('[data-pane="sim"]'), learn: host.querySelector('[data-pane="learn"]') };
-    let learn = null;
-    const show = (tab) => {
-      if (!panes[tab]) tab = 'sim';
-      Object.entries(panes).forEach(([id, el]) => el.classList.toggle('hidden', id !== tab));
-      host.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('ui-btn-active', b.dataset.tab === tab));
-      if (tab === 'learn' && !learn) learn = mountCarLearn(panes.learn);
-      try { localStorage.setItem(TAB_KEY, tab); } catch { /* not kept */ }
-    };
-    host.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => show(b.dataset.tab)));
-    window.quadrupedCarSim = mountCarSim(panes.sim);
-    let start = 'sim';
-    try { start = new URLSearchParams(location.search).get('tab') || localStorage.getItem(TAB_KEY) || 'sim'; } catch { /* default */ }
-    show(start);
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-  else start();
 }

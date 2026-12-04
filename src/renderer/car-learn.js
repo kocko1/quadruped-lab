@@ -1,7 +1,5 @@
-// RC car build & learn: parts list, wiring, step-by-step assembly, lessons with knowledge checks,
-// troubleshooting and the ESP32 firmware that runs the same autopilot as the simulator.
-import { CAR_FIRMWARE } from './car-firmware.js';
-
+// RC car learning content: parts list, wiring, step-by-step assembly, lessons with knowledge
+// checks and troubleshooting. The car workspaces in car-app.js render it.
 const STORE_KEY = 'quadruped_lab_car_learn_v1';
 
 export const CAR_PARTS = [
@@ -15,7 +13,8 @@ export const CAR_PARTS = [
   { group: 'Power', name: '5 V buck converter (≥1 A, e.g. MP1584)', qty: 1, why: 'Feeds the ESP32 from the battery so motor and servo spikes cannot reset it.', note: 'Set it to 5.0 V with a multimeter before you connect the ESP32.' },
   { group: 'Power', name: 'Power switch (≥20 A) or XT60 loop key, XT60 pair, 14 AWG silicone wire', qty: 1, why: 'Main power path. Thin wire here means voltage sag and hot connectors.', note: '' },
   { group: 'Brain', name: 'ESP32 DevKit (WROOM-32)', qty: 1, why: 'Runs the firmware: Wi-Fi drive page, sensors and autopilot.', note: 'The Freenove WROVER camera board uses most of these pins for the camera. Keep it for an FPV add-on later.' },
-  { group: 'Sensors', name: 'VL53L0X time-of-flight modules', qty: 3, why: 'Left, centre and right distance, 30–1200 mm reliable indoors, up to 2 m on good surfaces.', note: 'They all start at I2C address 0x29; the XSHUT pins let the firmware give each its own address.' },
+  { group: 'Sensors', name: 'VL53L0X time-of-flight modules', qty: 4, why: 'Left, centre and right on the bumper, plus one high above the centre: a wall reads the same on the centre and high sensors, a ramp reads farther on the high one. 30–1200 mm reliable indoors, up to 2 m on good surfaces.', note: 'They all start at I2C address 0x29; the XSHUT pins let the firmware give each its own address. A 4-pack covers it.' },
+  { group: 'Sensors', name: 'MPU6050 IMU (GY-521 board)', qty: 1, why: 'Pitch, roll, turn rate and acceleration: the car sees ramps, crests, jumps, wheelies and rollovers, and estimates its own speed without wheel sensors.', note: 'Mount it flat in the middle of the car with the X arrow pointing forward, on foam tape against vibration.' },
   { group: 'Sensors', name: 'Resistors 100 kΩ + 33 kΩ', qty: 1, why: 'Voltage divider so the ESP32 can read battery voltage (8.4 V → 2.08 V on GPIO 34).', note: '' },
   { group: 'Sensors', name: 'INA219 module (optional)', qty: 1, why: 'Measures current on the 5 V or servo branch.', note: 'The stock 0.1 Ω shunt reads only up to 3.2 A: never put it in the motor path.' },
   { group: 'Build', name: 'M3 standoffs and screws, 3D-printed or plywood electronics plate, bumper mount', qty: 1, why: 'Holds the electronics above the chassis and the three ToF sensors on the front bumper.', note: '' },
@@ -26,10 +25,12 @@ export const CAR_PINS = [
   { from: 'ESC signal (white/yellow)', to: 'GPIO 25', note: '50 Hz, 1000–2000 µs, 1500 = neutral' },
   { from: 'ESC ground (black/brown)', to: 'GND', note: 'Leave the ESC\'s red BEC wire unconnected (tape it back)' },
   { from: 'Steering servo signal', to: 'GPIO 26', note: 'Servo + and − go to the 6 V UBEC rail' },
-  { from: 'VL53L0X SDA (all three)', to: 'GPIO 21', note: 'One shared I2C bus' },
-  { from: 'VL53L0X SCL (all three)', to: 'GPIO 22', note: '' },
+  { from: 'VL53L0X SDA (all four)', to: 'GPIO 21', note: 'One shared I2C bus' },
+  { from: 'VL53L0X SCL (all four)', to: 'GPIO 22', note: '' },
   { from: 'VL53L0X VIN / GND', to: '3V3 / GND', note: 'The modules have their own regulator' },
-  { from: 'XSHUT left / centre / right', to: 'GPIO 32 / 33 / 27', note: 'Firmware assigns 0x30 / 0x31 / 0x32' },
+  { from: 'XSHUT left / centre / right / high', to: 'GPIO 32 / 33 / 27 / 14', note: 'Firmware assigns 0x30 / 0x31 / 0x32 / 0x33' },
+  { from: 'MPU6050 SDA / SCL', to: 'GPIO 21 / 22', note: 'Same I2C bus as the ToF sensors, address 0x68 (AD0 to GND)' },
+  { from: 'MPU6050 VCC / GND', to: '3V3 / GND', note: 'X arrow forward, board flat' },
   { from: 'Battery divider midpoint', to: 'GPIO 34', note: '100 kΩ to battery +, 33 kΩ to GND' },
   { from: '5 V buck output', to: 'ESP32 VIN (5V) / GND', note: 'Unplug it when the USB cable is in' },
   { from: 'Status LED', to: 'GPIO 2', note: 'On-board LED on most DevKits' }
@@ -41,7 +42,7 @@ export const CAR_STEPS = [
   { id: 'servo', title: 'Centre and fit the steering servo', body: 'Power the servo from the UBEC and the ESP32 so it sits at 1500 µs (the firmware does this at boot), then press the servo-saver horn on as close to straight as the splines allow. Fit the servo and the steering link. Turn STEER_RANGE_US down to 250, power up and steer to each side: the wheels must stop before the linkage hits its end stops, or the servo will buzz, heat up and draw current all the time. Raise the range until full lock is just short of the stops (about 26° at the wheels, the same as the simulator). Fine-tune STEER_CENTER_US until the car runs straight.', check: 'Full lock both ways with no buzzing; car tracks straight.' },
   { id: 'esc', title: 'Mount the ESC and motor', body: 'Solder or plug the motor wires to the ESC. If the motor spins backwards later, swap the two motor wires. Stick the ESC down with double-sided tape where air reaches it and the wires do not touch the spur gear. Set the ESC to Forward/Brake/Reverse mode and 2S LiPo cut-off using its jumper or setup button (see its manual). Many car ESCs learn the throttle range: with the firmware sending 1500 µs at boot, follow the manual\'s calibration steps once.', check: 'ESC set to F/B/R and LiPo cut-off; throttle range calibrated.' },
   { id: 'power', title: 'Wire the power', body: 'Battery → XT60 → switch → ESC power input. From the same switched point take two branches: the 6 V UBEC for the servo rail and the 5 V buck for the ESP32. Use 14 AWG for the main path and short leads. Join all the grounds: battery −, ESC, UBEC, buck, ESP32 and servo. Put the 470 µF capacitor across the servo rail. Leave the ESC\'s red BEC wire unconnected so two regulators never fight on one rail.', check: 'Measured 6 V on the servo rail and 5 V on the ESP32 lead before connecting them.' },
-  { id: 'sensors', title: 'Fit the ToF bumper', body: 'Mount the three VL53L0X boards about 5 cm above the ground on the front bumper: the centre one facing straight ahead, the side ones turned 30° outwards. These are the angles the simulator uses. Peel off the protective film over the lens, and keep anything (tape, a clear cover) away from the front of the sensor: it would see that instead of the room.', check: 'Sensors at 0° and ±30°, film removed, nothing in front of the lenses.' },
+  { id: 'sensors', title: 'Fit the ToF bumper', body: 'Mount three VL53L0X boards about 5 cm above the ground on the front bumper: the centre one facing straight ahead, the side ones turned 30° outwards. Mount the fourth one about 5–6 cm higher, straight above the centre one and also facing straight ahead: when the high and centre sensors read the same distance it is a wall, when the high one reads farther it is a ramp. Fit the MPU6050 flat in the middle of the car, X arrow forward, on foam tape. These are the positions the simulator uses. Peel off the protective film over the lens, and keep anything (tape, a clear cover) away from the front of the sensor: it would see that instead of the room.', check: 'Bumper sensors at 0° and ±30°, high sensor above the centre, IMU flat with X forward, films removed.' },
   { id: 'brain', title: 'Mount the ESP32 and wire the signals', body: 'Fix the ESP32 on the electronics plate with the antenna end clear of the battery, motor and any carbon fibre. Wire the signals as in the wiring table, and the battery divider to GPIO 34. Use zip ties for strain relief so a crash cannot pull a jumper off.', check: 'All signal wires match the pin table and are tied down.' },
   { id: 'first', title: 'First power-up with the wheels off the ground', body: 'Put the car on a box so the wheels spin freely. Switch on: the ESC should beep that it has seen neutral. Join the "rc-car" Wi-Fi from your phone and open 192.168.4.1. Drive gently forward and back, check the steering direction (STEER_REVERSED flips it) and that reverse works after the brake. Walk away from the car with your phone: when the page stops sending, the car must stop within half a second.', check: 'Forward, brake, reverse and steering correct; failsafe stops the wheels.' },
   { id: 'drive', title: 'Drive it, then let the autopilot drive', body: 'Drive on the floor with MAX_THROTTLE at 0.4 first, and raise it once you trust it. For the autopilot pick a big room with walls and boxes, tap "Autopilot", and stay ready to tap Stop. Watch the serial or page telemetry: if it turns too late, raise the urgency distance; if it backs out too often, lower the blocked distances. Try changes in the simulator first; the numbers are the same.', check: 'Autopilot drives a room for a minute without getting stuck.' },
@@ -106,13 +107,25 @@ export const CAR_LESSONS = [
   },
   {
     id: 'autopilot',
-    title: 'The autopilot: a small state machine',
-    formula: 'cruise → (blocked or stuck) → reverse 0.7 s → turn 0.6 s → cruise',
-    body: 'Cruise steers toward whichever side has more room (left minus right distance) and adds a stronger turn and less throttle as the centre distance drops below 1 m. If the centre reads under 22 cm or a side under 12 cm, the car is blocked: it reverses for 0.7 s with the wheels turned the other way, which swings the nose toward the open side, then pulls away at full lock for 0.6 s before trusting the sensors again. Without a wheel encoder the real car detects "stuck" when it is driving but the centre distance has not changed for 0.8 s. The firmware uses exactly the numbers in the simulator, so you can tune there first.',
+    title: 'The autopilot: braking in time, ramps and getting unstuck',
+    formula: 'v_allowed = √(2 · a_brake · (distance − stop margin))',
+    body: 'The car has no wheel sensor, so it estimates its own speed: it integrates the MPU6050\'s forward acceleration, corrects it with how fast the ToF distance to something ahead is shrinking, and with the motor command. From that speed and the distance to the nearest wall it works out how fast it may go and still stop in time, and brakes when it is over. A wall reads the same on the centre and high sensors; a ramp reads farther on the high one, so the car meets the ramp square, climbs slowly, steers against any roll, and eases off over the crest. Boxed in or stuck (motor on, nothing in view moving), it reverses slowly for about a second, stops early if the IMU says the back is climbing something, then pulls away toward the open side. The firmware runs the same code as the simulator, so you can tune there first.',
     tip: 'Change one number at a time and test it in the simulator\'s slalom and arena before flashing.',
     quiz: [
       { q: 'Why reverse with the wheels turned the opposite way?', opts: ['It swings the nose toward the open side', 'It reverses faster', 'It saves battery'], ans: 0 },
-      { q: 'How does the real car know it is stuck without wheel sensors?', opts: ['Throttle is on but the centre distance has not changed', 'The ESC tells it', 'The battery voltage rises'], ans: 0 }
+      { q: 'How does the real car know it is stuck without wheel sensors?', opts: ['The motor is on but nothing the ToF sensors see is moving', 'The ESC tells it', 'The battery voltage rises'], ans: 0 },
+      { q: 'How does the car tell a ramp from a wall?', opts: ['The high sensor reads farther than the centre one on a ramp, the same on a wall', 'Ramps are a different colour', 'The IMU feels the ramp before the bumper reaches it'], ans: 0 }
+    ]
+  },
+  {
+    id: 'assists',
+    title: 'Driver assists: why the car does not flip',
+    formula: 'max steering angle = atan(a_lat · wheelbase / v²)',
+    body: 'Most RC crashes are physics, not bad luck. A strong motor lifts the front on hard acceleration (a wheelie) and can throw the car on its back, so the throttle rises gradually and is cut when the IMU sees the nose coming up fast. Full lock at speed makes more sideways force than the tyres or the track width can take, so steering is limited by speed. A large roll angle or sideways force straightens the wheels and eases off, and the car never brakes hard while tilted. In the air the wheels act like a flywheel: throttle lifts the nose, brake drops it, so the car levels itself for the landing and lands with the wheels straight. And if a real wall is closer than the car can stop from its speed, emergency braking takes over. You can switch the assists off in the simulator to feel the difference.',
+    tip: 'In the simulator, try the brushless motor at full throttle on rough ground with assists off, then on.',
+    quiz: [
+      { q: 'The car is in the air with its nose dropping. What does the firmware do?', opts: ['Gives some throttle: speeding up the wheels lifts the nose', 'Brakes the wheels', 'Turns the steering to full lock'], ans: 0 },
+      { q: 'Why is steering limited at high speed?', opts: ['Sideways acceleration grows with speed squared and can roll the car', 'The servo is too slow', 'To save battery'], ans: 0 }
     ]
   },
   {
@@ -132,7 +145,11 @@ export const CAR_TROUBLE = [
   { sym: 'Car brakes but will not reverse', cause: 'Car ESCs in F/B/R mode need neutral between brake and reverse', fix: 'The firmware does this double tap; check the ESC is not set to Forward/Brake only' },
   { sym: 'ESP32 resets when the motor starts', cause: 'Supply dip (brownout) from sharing the motor\'s supply or thin wires', fix: 'Feed the ESP32 from its own 5 V buck, join all grounds, use 14 AWG on the main path' },
   { sym: 'Steering twitches or buzzes', cause: 'Servo powered from 3.3 V or USB, a noisy ground, or end points past the stops', fix: 'Power it from the 6 V UBEC, add the 470 µF capacitor, reduce STEER_RANGE_US' },
-  { sym: 'Only one ToF sensor found, at 0x29', cause: 'XSHUT wires missing or swapped', fix: 'Check GPIO 32/33/27 go to the three XSHUT pins; the boot log lists each address' },
+  { sym: 'Only one ToF sensor found, at 0x29', cause: 'XSHUT wires missing or swapped', fix: 'Check GPIO 32/33/27/14 go to the four XSHUT pins; the boot log lists each address' },
+  { sym: 'Boot log says "MPU6050: NOT FOUND"', cause: 'SDA/SCL swapped, no power, or AD0 pulled high (address 0x69)', fix: 'Check the wiring and that AD0 goes to GND; without the IMU the ramp, jump and rollover assists are off' },
+  { sym: 'Pitch or roll drifts, or reads a few degrees on flat ground', cause: 'The car moved during the 2 s gyro calibration at power-on, or the board is not flat', fix: 'Switch on with the car still and level; mount the board flat on foam tape' },
+  { sym: 'The autopilot treats a wall as a ramp', cause: 'High sensor not straight above the centre one, or tilted up', fix: 'Line it up with the centre sensor and point it straight ahead' },
+  { sym: 'Car brakes for nothing in manual driving', cause: 'Emergency braking sees something low ahead, or the speed estimate is high', fix: 'Check what the centre sensor reads in the console; switch assists off in Setup to test' },
   { sym: 'ToF reads "clear" right in front of an object', cause: 'Black, shiny or glass surface, sunlight, or the lens film still on', fix: 'Peel the film, test on a light wall, avoid sunlit rooms' },
   { sym: 'Car pulls to one side', cause: 'Steering trim or a bent link', fix: 'Adjust STEER_CENTER_US in steps of 10 µs' },
   { sym: 'Motor or ESC gets too hot to touch', cause: 'Gearing too tall, a binding drivetrain, or 3S on a 2S motor', fix: 'Fit a smaller pinion, check that wheels spin freely, go back to 2S' },
@@ -141,7 +158,7 @@ export const CAR_TROUBLE = [
   { sym: 'Battery is swollen', cause: 'Over-discharged, over-charged or damaged', fix: 'Stop using it, keep it in the LiPo bag and take it to battery recycling' }
 ];
 
-function wiringSvg() {
+export function wiringSvg() {
   const box = (x, y, w, h, title, sub, color) => `
     <g><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="#0b1220" stroke="${color}" stroke-width="1.5"/>
     <text x="${x + w / 2}" y="${y + 20}" text-anchor="middle" fill="#e2e8f0" font-size="12" font-weight="700">${title}</text>
@@ -158,7 +175,7 @@ function wiringSvg() {
     ${wire('M445 115 V140 H740 V320 H670', '#38bdf8', 'ESC signal → GPIO 25', 500, 133)}
     ${wire('M620 240 V270', '#38bdf8', '', 0, 0)}
     ${wire('M70 120 V360 H470', '#a78bfa', 'divider 100k/33k → GPIO 34', 80, 352)}
-    ${wire('M520 380 V398 H185 M185 398 V410 M315 398 V410 M445 398 V410', '#34d399', 'I2C 3V3 · SDA 21 · SCL 22', 200, 392)}
+    ${wire('M520 380 V398 H185 M185 398 V410 M315 398 V410 M445 398 V410 M520 398 H690 M575 398 V410 M690 398 V410', '#34d399', 'I2C 3V3 · SDA 21 · SCL 22', 200, 392)}
     ${box(20, 60, 100, 60, '2S LiPo', '7.4 V · 2200 mAh', '#f87171')}
     ${box(200, 70, 70, 40, 'Switch', 'XT60', '#64748b')}
     ${box(360, 60, 120, 55, 'Car ESC', 'brushed · F/B/R', '#fbbf24')}
@@ -168,186 +185,27 @@ function wiringSvg() {
     ${box(300, 285, 120, 55, '5 V buck', 'MP1584', '#f87171')}
     ${box(470, 270, 200, 110, 'ESP32 DevKit', 'VIN 5 V · Wi-Fi AP rc-car', '#34d399')}
     <text x="570" y="330" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="monospace">ESC 25 · servo 26 · VBAT 34</text>
-    <text x="570" y="346" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="monospace">XSHUT 32 · 33 · 27</text>
+    <text x="570" y="346" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="monospace">XSHUT 32 · 33 · 27 · 14</text>
     ${box(130, 410, 110, 45, 'VL53L0X L', '0x30 · +30°', '#34d399')}
     ${box(260, 410, 110, 45, 'VL53L0X C', '0x31 · 0°', '#34d399')}
     ${box(390, 410, 110, 45, 'VL53L0X R', '0x32 · −30°', '#34d399')}
+    ${box(520, 410, 110, 45, 'VL53L0X high', '0x33 · above C', '#34d399')}
+    ${box(640, 410, 100, 45, 'MPU6050', '0x68 · X fwd', '#a78bfa')}
     <text x="20" y="38" fill="#64748b" font-size="10">All grounds joined. ESC red BEC wire left unconnected.</text>
   </svg>`;
 }
 
-function loadStore() {
+export function loadLearnStore() {
   try {
     return JSON.parse(localStorage.getItem(STORE_KEY)) || {};
   } catch {
     return {};
   }
 }
-function saveStore(s) {
+export function saveLearnStore(s) {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(s));
   } catch {
     /* storage full or blocked: progress is just not kept */
   }
-}
-
-const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-export function mountCarLearn(hostEl) {
-  const store = Object.assign({ steps: {}, quiz: {}, section: 'parts' }, loadStore());
-  const SECTIONS = [
-    ['parts', 'Parts'],
-    ['wiring', 'Wiring'],
-    ['assembly', 'Assembly'],
-    ['lessons', 'Lessons'],
-    ['firmware', 'Firmware'],
-    ['trouble', 'Troubleshooting']
-  ];
-  const card = 'rounded-xl border border-lab-border bg-lab-inset';
-
-  function partsHtml() {
-    const groups = [...new Set(CAR_PARTS.map(p => p.group))];
-    return `<p class="text-xs text-lab-muted mb-3">Everything for the car in the simulator: a 1.3 kg 4WD car on a 370 motor and 2S LiPo, steered by a DS3218, with three ToF sensors and an ESP32. Parts marked with a note are the ones people most often get wrong.</p>
-      ${groups.map(g => `<h3 class="text-[11px] uppercase font-semibold text-amber-300 mt-4 mb-1.5">${esc(g)}</h3>
-        <div class="space-y-1.5">${CAR_PARTS.filter(p => p.group === g).map(p => `
-          <div class="${card} px-3 py-2">
-            <div class="flex items-baseline justify-between gap-3"><span class="text-sm text-white font-semibold">${esc(p.name)}</span><span class="font-mono text-xs text-lab-muted shrink-0">× ${p.qty}</span></div>
-            <div class="text-xs text-lab-muted mt-0.5">${esc(p.why)}</div>
-            ${p.note ? `<div class="text-xs text-amber-200/90 mt-0.5">${esc(p.note)}</div>` : ''}
-          </div>`).join('')}</div>`).join('')}`;
-  }
-
-  function wiringHtml() {
-    return `<div class="${card} p-3">${wiringSvg()}</div>
-      <table class="w-full mt-3 text-xs">
-        <thead><tr class="text-left text-lab-muted"><th class="py-1 pr-2">From</th><th class="py-1 pr-2">To</th><th class="py-1">Note</th></tr></thead>
-        <tbody>${CAR_PINS.map(p => `<tr class="border-t border-lab-border"><td class="py-1.5 pr-2 text-white">${esc(p.from)}</td><td class="py-1.5 pr-2 font-mono text-sky-300">${esc(p.to)}</td><td class="py-1.5 text-lab-muted">${esc(p.note)}</td></tr>`).join('')}</tbody>
-      </table>
-      <div class="${card} mt-3 px-3 py-2 text-xs text-lab-muted space-y-1">
-        <div><span class="text-white font-semibold">Three power rails.</span> Motor power goes straight from the battery through the ESC. The servo gets its own 6 V UBEC, and the ESP32 its own 5 V buck, so a motor or servo current spike cannot reset the brain.</div>
-        <div><span class="text-white font-semibold">One ground.</span> Every ground joins: battery −, ESC, UBEC, buck, ESP32, servo and sensors. Signals mean nothing without a shared ground.</div>
-        <div><span class="text-white font-semibold">Before connecting the ESP32</span>, measure the buck output with a multimeter and set it to 5.0 V. Many come set to 12 V or more.</div>
-      </div>`;
-  }
-
-  function assemblyHtml() {
-    const done = CAR_STEPS.filter(s => store.steps[s.id]).length;
-    return `<div class="flex items-center gap-3 mb-3">
-        <div class="flex-1 h-2 rounded bg-lab-bg overflow-hidden"><div class="h-full bg-emerald-400" style="width:${Math.round(done / CAR_STEPS.length * 100)}%"></div></div>
-        <span class="font-mono text-xs text-lab-muted">${done} / ${CAR_STEPS.length} done</span>
-      </div>
-      <ol class="space-y-2">${CAR_STEPS.map((s, i) => `
-        <li class="${card} px-3 py-2.5 ${store.steps[s.id] ? 'opacity-70' : ''}">
-          <div class="flex items-baseline gap-2"><span class="font-mono text-xs text-amber-300">${i + 1}.</span><span class="text-sm text-white font-semibold">${esc(s.title)}</span></div>
-          <p class="text-xs text-lab-muted mt-1 leading-relaxed">${esc(s.body)}</p>
-          <label class="mt-2 flex items-center gap-2 text-xs text-lab-fg cursor-pointer">
-            <input type="checkbox" data-step="${s.id}" ${store.steps[s.id] ? 'checked' : ''}> <span>${esc(s.check)}</span>
-          </label>
-        </li>`).join('')}</ol>`;
-  }
-
-  function lessonsHtml() {
-    return `<div class="space-y-3">${CAR_LESSONS.map(l => {
-      const answers = store.quiz[l.id] || {};
-      const right = l.quiz.filter((qq, qi) => answers[qi] === qq.ans).length;
-      return `<article class="${card} px-3 py-3">
-        <div class="flex items-baseline justify-between gap-3">
-          <h3 class="text-sm text-white font-semibold">${esc(l.title)}</h3>
-          <span class="font-mono text-[11px] ${right === l.quiz.length ? 'text-emerald-300' : 'text-lab-muted'} shrink-0">${right}/${l.quiz.length}</span>
-        </div>
-        <div class="mt-1 font-mono text-[11px] text-sky-300">${esc(l.formula)}</div>
-        <p class="mt-2 text-xs text-lab-fg leading-relaxed">${esc(l.body)}</p>
-        <p class="mt-2 text-xs text-amber-200/90">${esc(l.tip)}</p>
-        <div class="mt-3 space-y-2">${l.quiz.map((qq, qi) => {
-          const picked = answers[qi];
-          return `<div><div class="text-xs text-white">${esc(qq.q)}</div>
-            <div class="mt-1 flex flex-wrap gap-1.5">${qq.opts.map((o, oi) => {
-              let cls = 'border-lab-border text-lab-muted hover:text-white';
-              if (picked === oi) cls = oi === qq.ans ? 'border-emerald-400 text-emerald-300' : 'border-rose-400 text-rose-300';
-              else if (picked !== undefined && oi === qq.ans) cls = 'border-emerald-400/50 text-emerald-300/80';
-              return `<button type="button" data-quiz="${l.id}" data-q="${qi}" data-o="${oi}" class="px-2 py-1 rounded-md border bg-lab-bg text-[11px] ${cls}">${esc(o)}</button>`;
-            }).join('')}</div></div>`;
-        }).join('')}</div>
-      </article>`;
-    }).join('')}</div>`;
-  }
-
-  function firmwareHtml() {
-    return `<p class="text-xs text-lab-muted mb-2">Arduino sketch for an ESP32 DevKit. It drives the ESC and steering servo, reads the three VL53L0X sensors, serves a drive page on its own Wi-Fi (join <span class="font-mono text-white">rc-car</span>, open <span class="font-mono text-white">192.168.4.1</span>) and runs the same autopilot as the simulator. Install the <span class="text-white">ESP32 board package</span> and the <span class="text-white">ESP32Servo</span> and <span class="text-white">Adafruit_VL53L0X</span> libraries, and change the Wi-Fi key before you flash it.</p>
-      <div class="flex gap-2 mb-2">
-        <button type="button" data-fw="copy" class="ui-btn px-3 py-1.5 text-xs">Copy sketch</button>
-        <button type="button" data-fw="download" class="ui-btn px-3 py-1.5 text-xs">Download rc_car.ino</button>
-        <span data-fw="msg" class="text-xs text-emerald-300 self-center"></span>
-      </div>
-      <pre class="${card} p-3 text-[11px] leading-snug font-mono text-lab-fg overflow-auto max-h-[60vh]">${esc(CAR_FIRMWARE)}</pre>`;
-  }
-
-  function troubleHtml() {
-    return `<div class="space-y-1.5">${CAR_TROUBLE.map(t => `
-      <div class="${card} px-3 py-2 grid gap-1 sm:grid-cols-3 text-xs">
-        <div class="text-white font-semibold">${esc(t.sym)}</div>
-        <div class="text-lab-muted">${esc(t.cause)}</div>
-        <div class="text-emerald-200/90">${esc(t.fix)}</div>
-      </div>`).join('')}</div>`;
-  }
-
-  const RENDER = { parts: partsHtml, wiring: wiringHtml, assembly: assemblyHtml, lessons: lessonsHtml, firmware: firmwareHtml, trouble: troubleHtml };
-
-  function render() {
-    const section = RENDER[store.section] ? store.section : 'parts';
-    hostEl.innerHTML = `<div class="max-w-5xl mx-auto p-3">
-      <div class="flex flex-wrap gap-1.5 mb-3">${SECTIONS.map(([id, label]) => `
-        <button type="button" data-section="${id}" class="ui-btn px-3 py-1.5 text-xs ${id === section ? 'ui-btn-active' : ''}">${label}</button>`).join('')}</div>
-      <div>${RENDER[section]()}</div>
-    </div>`;
-  }
-
-  function onClick(e) {
-    const t = e.target.closest('button');
-    if (!t) return;
-    if (t.dataset.section) {
-      store.section = t.dataset.section;
-      saveStore(store);
-      render();
-      hostEl.scrollTop = 0;
-    } else if (t.dataset.quiz) {
-      const a = store.quiz[t.dataset.quiz] || (store.quiz[t.dataset.quiz] = {});
-      a[Number(t.dataset.q)] = Number(t.dataset.o);
-      saveStore(store);
-      const y = hostEl.scrollTop;
-      render();
-      hostEl.scrollTop = y;
-    } else if (t.dataset.fw === 'copy') {
-      navigator.clipboard.writeText(CAR_FIRMWARE).then(
-        () => { hostEl.querySelector('[data-fw="msg"]').textContent = 'Copied.'; },
-        () => { hostEl.querySelector('[data-fw="msg"]').textContent = 'Copy failed: use Download.'; }
-      );
-    } else if (t.dataset.fw === 'download') {
-      const url = URL.createObjectURL(new Blob([CAR_FIRMWARE], { type: 'text/plain' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'rc_car.ino';
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-  }
-  function onChange(e) {
-    const id = e.target.dataset && e.target.dataset.step;
-    if (!id) return;
-    store.steps[id] = e.target.checked;
-    saveStore(store);
-    const y = hostEl.scrollTop;
-    render();
-    hostEl.scrollTop = y;
-  }
-  hostEl.addEventListener('click', onClick);
-  hostEl.addEventListener('change', onChange);
-  render();
-  return {
-    dispose() {
-      hostEl.removeEventListener('click', onClick);
-      hostEl.removeEventListener('change', onChange);
-      hostEl.innerHTML = '';
-    }
-  };
 }

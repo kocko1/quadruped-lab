@@ -20,7 +20,7 @@
     "build:stl": "esbuild src/renderer/stl-viewer-entry.js --bundle --format=iife --global-name=QuadrupedSTLViewer --minify --outfile=src/renderer/vendor/stl-viewer.js",
     "build:sandbox3d": "esbuild src/renderer/sandbox3d-entry.js --bundle --format=iife --global-name=QuadrupedSandbox3D --minify --outfile=src/renderer/vendor/sandbox3d.js",
     "build:legbench": "esbuild src/renderer/leg-bench-entry.js --bundle --format=iife --global-name=QuadrupedLegBench --minify --external:fs --external:path --external:url --external:crypto --external:module --log-override:empty-import-meta=silent --outfile=src/renderer/vendor/leg-bench.js && node scripts/copy-mujoco-wasm.js",
-    "build:carsim": "esbuild src/renderer/car-sim-entry.js --bundle --format=iife --global-name=QuadrupedCarSim --minify --external:fs --external:path --external:url --external:crypto --external:module --log-override:empty-import-meta=silent --outfile=src/renderer/vendor/car-sim.js && node scripts/copy-mujoco-wasm.js",
+    "build:carsim": "esbuild src/renderer/car-app.js --bundle --format=iife --global-name=QuadrupedCarSim --minify --external:fs --external:path --external:url --external:crypto --external:module --log-override:empty-import-meta=silent --outfile=src/renderer/vendor/car-sim.js && node scripts/copy-mujoco-wasm.js",
     "build:wokwi":"esbuild src/renderer/wokwi-bench-entry.js --bundle --format=iife --global-name=QuadrupedWokwiBench --minify --outfile=src/renderer/vendor/wokwi-bench.js",
     "build:editor": "esbuild src/renderer/code-editor-entry.js --bundle --format=iife --global-name=QuadrupedCodeEditor --minify --outfile=src/renderer/vendor/code-editor.js",
     "build:css": "tailwindcss -i ./src/renderer/input.css -o ./src/renderer/styles.css --minify",

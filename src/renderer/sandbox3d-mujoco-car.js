@@ -10,14 +10,18 @@
 //   battery LiPo with internal resistance, so the voltage sags under load and drops as it drains
 //   ToF     VL53L0X-style range sensors on the front bumper: 2 m range, ~30 Hz, a little noise
 //
-// A small autopilot plays the part of the ESP32 firmware: it reads the three ToF sensors,
-// slows down and steers toward open space, and backs out when it gets boxed in.
+// The ESP32 firmware's control loop (car-autopilot.js) drives it: four ToF sensors and an MPU6050,
+// driver assists against wheelies, rollovers and ramp launches, and the obstacle autopilot.
+//
+// Mass is placed part by part (tub and drivetrain, motor, ESC, servo, electronics, body shell,
+// battery low in the tub, wheels), so the centre of mass and inertia match a real 1/10 car.
 //
 // Frames: X forward, Y up, Z right (right-handed); gravity along -Y. Units are SI.
 // No DOM code, so it runs the same in the app and in Node.
 
 import { clamp, rotateVec, SERVO_SPECS } from './servo-model.js';
 import { initMujoco } from './sandbox3d-mujoco-robot.js';
+import { createCarBrain } from './car-autopilot.js';
 
 export { initMujoco };
 
@@ -38,14 +42,14 @@ export async function initCarPhysics(loaderOpts) {
 
 // Drive motors as seen at the wheels (after the gearbox), at ratedV.
 export const MOTORS = {
-  brushed130: { label: '130 brushed (toy)', ratedV: 7.4, stallNm: 0.45, freeRadS: 60, stallA: 6, noLoadA: 0.3, escMaxA: 10 },
-  brushed370: { label: '370 brushed, geared', ratedV: 7.4, stallNm: 1.6, freeRadS: 110, stallA: 20, noLoadA: 0.6, escMaxA: 20 },
-  brushless3650: { label: '3650 brushless 3900 kV', ratedV: 7.4, stallNm: 3.5, freeRadS: 260, stallA: 120, noLoadA: 1.2, escMaxA: 60 }
+  brushed130: { label: '130 brushed (toy)', ratedV: 7.4, stallNm: 0.45, freeRadS: 60, stallA: 6, noLoadA: 0.3, escMaxA: 10, massKg: 0.03 },
+  brushed370: { label: '370 brushed, geared', ratedV: 7.4, stallNm: 1.6, freeRadS: 110, stallA: 20, noLoadA: 0.6, escMaxA: 20, massKg: 0.075 },
+  brushless3650: { label: '3650 brushless 3900 kV', ratedV: 7.4, stallNm: 3.5, freeRadS: 260, stallA: 120, noLoadA: 1.2, escMaxA: 60, massKg: 0.19 }
 };
 
 export const BATTERIES = {
-  lipo2s: { label: '2S LiPo 2200 mAh', cells: 2, capacityAh: 2.2, rOhm: 0.03 },
-  lipo3s: { label: '3S LiPo 2200 mAh', cells: 3, capacityAh: 2.2, rOhm: 0.045 }
+  lipo2s: { label: '2S LiPo 2200 mAh', cells: 2, capacityAh: 2.2, rOhm: 0.03, massKg: 0.13 },
+  lipo3s: { label: '3S LiPo 2200 mAh', cells: 3, capacityAh: 2.2, rOhm: 0.045, massKg: 0.19 }
 };
 
 export const COURSES = {
@@ -55,11 +59,13 @@ export const COURSES = {
   rough: { label: 'Rough ground' }
 };
 
-// ToF sensors on the front bumper: yaw is positive to the left.
+// ToF sensors: three on the front bumper (yaw positive to the left) and one high above the centre.
+// A wall reads the same on the centre and high sensors; a ramp reads farther on the high one.
 export const TOF_SENSORS = [
-  { id: 'left', label: 'Left', yaw: 0.52, z: -0.05 },
-  { id: 'center', label: 'Centre', yaw: 0, z: 0 },
-  { id: 'right', label: 'Right', yaw: -0.52, z: 0.05 }
+  { id: 'left', label: 'Left', yaw: 0.52, z: -0.05, y: 0.01 },
+  { id: 'center', label: 'Centre', yaw: 0, z: 0, y: 0.01 },
+  { id: 'right', label: 'Right', yaw: -0.52, z: 0.05, y: 0.01 },
+  { id: 'high', label: 'High', yaw: 0, z: 0, y: 0.065 }
 ];
 
 const WHEELS = [
@@ -163,11 +169,20 @@ export function createCar(opts = {}) {
   const chassis = { hx: 0.17, hy: 0.02, hz: 0.075 };
   const rideY = wheelR + 0.012;          // chassis centre height at rest, roughly
   const suspTravel = 0.025;
-  const chassisMass = 0.9;               // frame, shell, ESC, ESP32, servo
-  const batteryMass = 0.14;
-  const wheelMass = 0.05;
-  const springK = 600;                   // N/m per corner
-  const springC = 12;                    // N*s/m per corner
+  const wheelMass = 0.05;                // wheel + tyre
+  const springK = 420;                   // N/m per corner: ~6 mm sag, ~5 Hz like a 1/10 car
+  const springC = 10;                    // N*s/m per corner
+  // Sprung parts: [name, mass kg, x, y, z, half sizes]; y is up from the chassis centre
+  const parts = [
+    ['tub', 0.5, 0, -0.008, 0, [chassisHalf(0), 0.01, 0.07]],            // tub, gearbox, diffs, shafts, arms
+    ['motor', motor.massKg, -0.06, 0.0, 0.025, [0.02, 0.014, 0.014]],
+    ['esc', 0.04, -0.01, 0.006, -0.045, [0.018, 0.008, 0.015]],
+    ['servo', 0.06, 0.095, 0.006, 0, [0.01, 0.02, 0.02]],
+    ['electronics', 0.07, 0.02, 0.035, 0, [0.04, 0.008, 0.03]],          // ESP32, buck, UBEC, IMU, ToF boards
+    ['shell', 0.11, -0.01, 0.055, 0, [0.15, 0.025, 0.08]],
+    ['battery', battery.massKg, 0.0, 0.004, -0.015, [0.069, 0.012, 0.024]]  // in the tub, not on top
+  ];
+  function chassisHalf() { return 0.17; }
   const motorArmature = 2.5e-4;          // rotor inertia reflected to one wheel
 
   const { boxes, cyls } = buildCourse(course);
@@ -208,7 +223,7 @@ export function createCar(opts = {}) {
   }).join('');
 
   const tofXml = TOF_SENSORS.map(s =>
-    `<site name="tof_${s.id}" pos="${v3(chassis.hx, 0.01, s.z)}" euler="0 ${f(s.yaw)} 0" size="0.006"/>`
+    `<site name="tof_${s.id}" pos="${v3(chassis.hx - (s.y > 0.03 ? 0.02 : 0), s.y, s.z)}" euler="0 ${f(s.yaw)} 0" size="0.006"/>`
   ).join('\n      ');
 
   const driven = drive === '4wd' ? WHEELS.map(w => w.id) : ['RL', 'RR'];
@@ -223,8 +238,9 @@ export function createCar(opts = {}) {
     ${courseXml}
     <body name="car" pos="${v3(startX, rideY + 0.01, 0)}">
       <freejoint name="root"/>
-      <geom name="chassis" type="box" size="${v3(chassis.hx, chassis.hy, chassis.hz)}" mass="${f(chassisMass)}" ${CAR}/>
-      <geom name="battery" type="box" size="0.07 0.012 0.022" pos="0 0.028 0" mass="${f(batteryMass)}" ${CAR}/>
+      <geom name="chassis" type="box" size="${v3(chassis.hx, chassis.hy, chassis.hz)}" mass="0.0001" ${CAR}/>
+      <geom name="roof" type="box" size="0.12 0.01 0.07" pos="0 0.07 0" mass="0.0001" ${CAR}/>
+      ${parts.map(([n, m, x, y, z, hs]) => `<geom name="m_${n}" type="box" size="${v3(hs[0], hs[1], hs[2])}" pos="${v3(x, y, z)}" mass="${f(m)}" contype="0" conaffinity="0"/>`).join('\n      ')}
       <site name="imu" pos="0 0.02 0" size="0.004"/>
       ${tofXml}${wheelXml}
     </body>
@@ -238,6 +254,7 @@ export function createCar(opts = {}) {
     <framequat name="imu_quat" objtype="site" objname="imu"/>
     <gyro name="imu_gyro" site="imu"/>
     <velocimeter name="imu_vel" site="imu"/>
+    <accelerometer name="imu_acc" site="imu"/>
   </sensor>
 </mujoco>`;
 
@@ -276,11 +293,14 @@ export function createCar(opts = {}) {
     escThrottle: 0,
     ctrlAccum: 0,
     tofAccum: 0,
-    apMode: 'cruise',   // autopilot: cruise | reverse | turn
-    apTimer: 0,
-    apSide: 1,          // +1 = escape to the left, -1 = to the right
-    stuckTime: 0
+    assist: true,       // driver assists in manual driving
+    tofFresh: false,
+    accSum: { x: 0, y: 0, z: 0, n: 0 },   // MPU6050 low-pass: average over the control period
+    revArmedCtl: false, revPhase: 0, revPhaseT: 0,   // firmware side of the ESC double tap
+    escRev: false, escBraked: false,                 // the ESC's own forward/brake/reverse state
+    out: { mode: 'manual', flags: {}, vEst: 0, vFull: 0 }
   };
+  const brain = createCarBrain({ wheelbaseM: wheelbase, steerMaxRad: STEER_MAX, tofRangeM: TOF_RANGE_M });
   const noise = rng(3);
   const tof = TOF_SENSORS.map(() => TOF_RANGE_M);
   let simTime = 0;
@@ -317,64 +337,61 @@ export function createCar(opts = {}) {
       const real = dist >= 0 && dist < TOF_RANGE_M ? dist : TOF_RANGE_M;
       tof[i] = real >= TOF_RANGE_M ? TOF_RANGE_M : clamp(real * (1 + (noise() - 0.5) * 2 * TOF_NOISE), 0.02, TOF_RANGE_M);
     }
+    ctrl.tofFresh = true;
   }
 
-  // The firmware's obstacle avoidance: steer toward the more open side, slow down when
-  // something is close in front, and back out when it is boxed in.
-  function autopilotStep(speed) {
-    const [l, c, r] = tof;
-    if (ctrl.apMode === 'reverse') {
-      // Reversing with the wheels turned swings the nose toward the open side
-      ctrl.apTimer -= CONTROL_DT;
-      ctrl.throttle = -0.5;
-      ctrl.steer = -ctrl.apSide;
-      ctrl.stuckTime = Math.abs(speed) < 0.03 ? ctrl.stuckTime + CONTROL_DT : 0;
-      if (ctrl.apTimer <= 0 || ctrl.stuckTime > 0.35) {
-        ctrl.apMode = 'turn';
-        ctrl.apTimer = 0.6;
-        ctrl.stuckTime = 0;
-      }
-      return;
+  // IMU as the MPU6050 would see it: orientation (as its DMP gives it), gyro and accelerometer
+  function readImu() {
+    const sd = data.sensordata;
+    const q = { w: sd[0], x: sd[1], y: sd[2], z: sd[3] };
+    const fw = rotateVec(q, { x: 1, y: 0, z: 0 });
+    const rz = rotateVec(q, { x: 0, y: 0, z: 1 });
+    return {
+      pitch: Math.asin(clamp(fw.y, -1, 1)),
+      roll: Math.asin(clamp(-rz.y, -1, 1)),
+      gyro: { x: sd[4], y: sd[5], z: sd[6] },
+      accel: ctrl.accSum.n ? { x: ctrl.accSum.x / ctrl.accSum.n, y: ctrl.accSum.y / ctrl.accSum.n, z: ctrl.accSum.z / ctrl.accSum.n } : { x: sd[10], y: sd[11], z: sd[12] }
+    };
+  }
+
+  // Firmware writeThrottle(): a reverse request does brake, neutral, then reverse, because a car
+  // ESC in forward/brake/reverse mode only reverses after it has braked and seen neutral.
+  function escCommand(t, reverse) {
+    if (t > -0.05) {
+      if (t > 0.05) ctrl.revArmedCtl = false;
+      ctrl.revPhase = 0;
+      return t;
     }
-    if (ctrl.apMode === 'turn') {
-      // Pull away at full lock toward the open side before trusting the sensors again
-      ctrl.apTimer -= CONTROL_DT;
-      ctrl.throttle = 0.35;
-      ctrl.steer = ctrl.apSide;
-      if (c < 0.07) {
-        ctrl.apMode = 'reverse';
-        ctrl.apTimer = 0.7;
-      } else if (ctrl.apTimer <= 0) {
-        ctrl.apMode = 'cruise';
-      }
-      return;
+    if (!reverse || ctrl.revArmedCtl) return t;
+    if (ctrl.revPhase === 0) { ctrl.revPhase = 1; ctrl.revPhaseT = 0; }
+    ctrl.revPhaseT += CONTROL_DT;
+    if (ctrl.revPhase === 1) {
+      if (ctrl.revPhaseT > 0.25) { ctrl.revPhase = 2; ctrl.revPhaseT = 0; }
+      return -0.6;
     }
-    const blocked = c < 0.22 || l < 0.12 || r < 0.12;
-    ctrl.stuckTime = Math.abs(speed) < 0.05 && ctrl.throttle > 0.1 ? ctrl.stuckTime + CONTROL_DT : 0;
-    if (blocked || ctrl.stuckTime > 0.8) {
-      ctrl.apMode = 'reverse';
-      ctrl.apTimer = 0.7;
-      ctrl.stuckTime = 0;
-      ctrl.apSide = l >= r ? 1 : -1;
-      return;
-    }
-    const open = (l - r) / TOF_RANGE_M;                 // + = more room on the left
-    const urgency = clamp((1.0 - c) / 0.8, 0, 1);       // 0 far away, 1 close in front
-    let steer = 1.6 * open;
-    if (urgency > 0) steer += (l >= r ? 1 : -1) * urgency * 1.2;
-    ctrl.steer = clamp(steer, -1, 1);
-    ctrl.throttle = ctrl.maxThrottle * (1 - 0.65 * urgency);
+    if (ctrl.revPhaseT > 0.15) ctrl.revArmedCtl = true;
+    return 0;
   }
 
   function controlStep() {
-    const v = carSpeed();
-    if (ctrl.autopilot) autopilotStep(v);
+    const out = brain.step({
+      tof: { dist: tof, fresh: ctrl.tofFresh },
+      imu: readImu(),
+      autopilot: ctrl.autopilot,
+      assist: ctrl.assist,
+      throttle: ctrl.throttle,
+      steer: ctrl.steer,
+      brake: ctrl.brake,
+      maxThrottle: ctrl.maxThrottle
+    }, CONTROL_DT);
+    ctrl.tofFresh = false;
+    ctrl.accSum = { x: 0, y: 0, z: 0, n: 0 };
+    ctrl.out = out;
     // Steering servo: DS3218 at ~0.14 s per 60 deg, with a 1:1 linkage to the knuckles
-    const target = clamp(ctrl.steer, -1, 1) * STEER_MAX;
+    const target = out.steer * STEER_MAX;
     const maxStep = (Math.PI / 3 / 0.14) * CONTROL_DT;
     ctrl.steerCmd += clamp(target - ctrl.steerCmd, -maxStep, maxStep);
-    const lim = ctrl.autopilot ? 1 : ctrl.maxThrottle / 0.6;
-    ctrl.escThrottle = clamp(ctrl.throttle * Math.min(1, lim), -1, 1);
+    ctrl.escThrottle = escCommand(out.throttle, out.reverse);
   }
 
   function carSpeed() {
@@ -402,13 +419,22 @@ export function createCar(opts = {}) {
     const thr = ctrl.escThrottle;
     let torque;
     let amps;
-    if (Math.abs(thr) < 0.02) {
+    // The ESC: forward drives; negative brakes, and only reverses after a brake and a neutral
+    if (thr > 0.05) {
+      ctrl.escRev = false;
+      ctrl.escBraked = false;
+    } else if (Math.abs(thr) <= 0.05) {
+      if (ctrl.escBraked) ctrl.escRev = true;
+    } else if (!ctrl.escRev) {
+      ctrl.escBraked = true;
+    }
+    if (Math.abs(thr) <= 0.05) {
       // Neutral: light drag brake
       torque = -0.004 * wAvg;
       amps = 0;
-    } else if (thr * wAvg < 0 && Math.abs(wAvg) > 1.5) {
-      // Throttle against the motion: the ESC brakes instead of reversing
-      torque = -Math.sign(wAvg) * Math.abs(thr) * stall * 0.6;
+    } else if (thr < 0 && !ctrl.escRev) {
+      // Brake: the motor is shorted, torque against the spin, nothing when stopped
+      torque = -clamp(wAvg / 2, -1, 1) * Math.abs(thr) * stall * 0.6;
       amps = 0;
     } else {
       torque = stall * (thr - wAvg / free);
@@ -445,6 +471,8 @@ export function createCar(opts = {}) {
     }
     driveStep();
     mj.mj_step(model, data);
+    const sd = data.sensordata;
+    ctrl.accSum.x += sd[10]; ctrl.accSum.y += sd[11]; ctrl.accSum.z += sd[12]; ctrl.accSum.n++;
     simTime += PHYSICS_DT;
     const v = data.qvel;
     const sp = Math.hypot(v[0], v[1], v[2]);
@@ -525,8 +553,12 @@ export function createCar(opts = {}) {
       odometerM: odometer,
       collisions,
       autopilot: ctrl.autopilot,
-      backingOut: ctrl.autopilot && ctrl.apMode === 'reverse',
-      autopilotMode: ctrl.autopilot ? ctrl.apMode : 'off',
+      assist: ctrl.assist,
+      backingOut: ctrl.autopilot && ctrl.out.mode === 'reverse',
+      autopilotMode: ctrl.autopilot ? ctrl.out.mode : 'off',
+      assists: ctrl.out.flags,
+      vEstMs: ctrl.out.vEst,
+      vFullMs: ctrl.out.vFull,
       diverged,
       tof: TOF_SENSORS.map((s, i) => {
         const site = tofSites[i];
@@ -550,7 +582,9 @@ export function createCar(opts = {}) {
       wheelbase, track, wheelR, wheelW, chassis, totalMassKg, course, boxes, cyls, drive,
       motor, battery, tofRangeM: TOF_RANGE_M, steerMaxDeg: STEER_MAX * 180 / Math.PI
     },
-    setDrive({ throttle, steer, autopilot, maxThrottle } = {}) {
+    setDrive({ throttle, steer, autopilot, maxThrottle, assist, brake } = {}) {
+      if (brake !== undefined) ctrl.brake = Boolean(brake);
+      if (assist !== undefined) ctrl.assist = Boolean(assist);
       if (throttle !== undefined) ctrl.throttle = clamp(Number(throttle) || 0, -1, 1);
       if (steer !== undefined) ctrl.steer = clamp(Number(steer) || 0, -1, 1);
       if (maxThrottle !== undefined) ctrl.maxThrottle = clamp(Number(maxThrottle) || 0.6, 0.1, 1);
@@ -558,7 +592,7 @@ export function createCar(opts = {}) {
         const on = Boolean(autopilot);
         if (on !== ctrl.autopilot) {
           ctrl.autopilot = on;
-          ctrl.apMode = 'cruise';
+          brain.reset();
           if (!on) { ctrl.throttle = 0; ctrl.steer = 0; }
         }
       }
