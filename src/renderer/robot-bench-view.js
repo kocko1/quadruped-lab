@@ -56,6 +56,7 @@ export function mountRobotView(hostEl, opts = {}) {
     l2Mm: 60,
     pwmHz: 50,
     ubecMaxA: DEFAULT_UBEC_A,
+    rearServoId: 'same',
     layout: 'default',
     terrain: TERRAINS[opts.terrain] ? opts.terrain : 'flat',
     scenario: ROBOT_SCENARIOS.some(s => s.id === opts.scenario) ? opts.scenario : 'trot',
@@ -94,6 +95,12 @@ export function mountRobotView(hostEl, opts = {}) {
           </label>
           <label class="flex flex-col gap-1 text-lab-muted">Servos
             <select data-cfg="servoId" class="${sel}">
+              ${Object.entries(SERVO_SPECS).map(([id, s]) => `<option value="${id}">${esc(s.label)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-lab-muted">Rear-leg servos
+            <select data-cfg="rearServoId" class="${sel}">
+              <option value="same">Same as front</option>
               ${Object.entries(SERVO_SPECS).map(([id, s]) => `<option value="${id}">${esc(s.label)}</option>`).join('')}
             </select>
           </label>
@@ -143,14 +150,14 @@ export function mountRobotView(hostEl, opts = {}) {
             </label>
           </div>
         </div>
-        <p class="text-[10px] text-lab-muted">MuJoCo physics. Nothing holds the body up but the feet. Every part sits at its slot as its own mass, so the centre of mass comes from the real layout. A 200 Hz gait loop plays the firmware: trot or creep foot paths, leg IK, gyro heading hold, IMU leveling from the MPU6050 and centre-of-mass trim, all blind to the terrain. New servo angles go out at the PCA9685's PWM rate, and the servos share one UBEC whose voltage folds back past its rated current. Speed, turn, leveling, trim and the UBEC jumper change live; other settings restart the test.</p>
+        <p class="text-[10px] text-lab-muted">MuJoCo physics. Nothing holds the body up but the feet. Every part sits at its slot as its own mass, so the centre of mass comes from the real layout. A 200 Hz gait loop plays the firmware: trot or creep foot paths, leg IK, gyro heading hold, IMU leveling from the MPU6050 and centre-of-mass trim, all blind to the terrain. New servo angles go out at the PCA9685's PWM rate, and the servos share one UBEC whose voltage folds back past its rated current. The rear legs push the body forward and up steps, so they carry more load than the front; the rear-leg servo menu tries stronger servos there. Speed, turn, leveling, trim and the UBEC jumper change live; other settings restart the test.</p>
       </div>
       <div class="flex flex-col gap-2">
         <div data-rb="verdict" class="rounded-xl border border-lab-border bg-lab-inset px-3 py-2 text-xs text-lab-muted">Waiting for physics…</div>
         <div class="rounded-xl border border-lab-border bg-lab-inset overflow-x-auto">
           <table class="w-full text-left font-mono text-[11px]">
             <thead class="text-[10px] uppercase text-lab-muted border-b border-lab-border">
-              <tr><th class="px-2 py-1.5">Leg</th><th class="px-2 py-1.5">Roll°</th><th class="px-2 py-1.5">Hip°</th><th class="px-2 py-1.5">Knee°</th><th class="px-2 py-1.5">Peak load</th><th class="px-2 py-1.5">A</th><th class="px-2 py-1.5">Foot</th></tr>
+              <tr><th class="px-2 py-1.5">Leg</th><th class="px-2 py-1.5">Roll°</th><th class="px-2 py-1.5">Hip°</th><th class="px-2 py-1.5">Knee°</th><th class="px-2 py-1.5" title="Highest joint load right now; foot touchdowns spike it">Load</th><th class="px-2 py-1.5" title="Average of the leg's most loaded joint over this run">Avg</th><th class="px-2 py-1.5" title="Share of this run the leg spent at 95% of stall torque or more">At stall</th><th class="px-2 py-1.5">A</th><th class="px-2 py-1.5">Foot</th></tr>
             </thead>
             <tbody data-rb="legs"></tbody>
           </table>
@@ -396,6 +403,7 @@ export function mountRobotView(hostEl, opts = {}) {
       l2Mm: cfg.l2Mm,
       pwmHz: cfg.pwmHz,
       ubecMaxA: cfg.ubecMaxA,
+      rearServoId: cfg.rearServoId === 'same' ? undefined : cfg.rearServoId,
       terrain: cfg.terrain,
       payload: cfg.layout === 'none' ? [] : DEFAULT_PAYLOAD
     };
@@ -427,6 +435,7 @@ export function mountRobotView(hostEl, opts = {}) {
     scn = createRobotScenario(cfg.scenario, robot, live);
     scnTime = 0;
     history = [];
+    legStats = LEG_IDS.map(() => ({ sum: 0, n: 0, stall: 0 }));
     run = { startX: null, walkT0: null, maxTilt: 0, fellAtMm: null, recent: [], minV: cfg.supplyV };
     statusEl.classList.remove('text-lab-rose');
     buildTerrain(robot.geometry);
@@ -448,6 +457,7 @@ export function mountRobotView(hostEl, opts = {}) {
     group.quaternion.set(p.qx, p.qy, p.qz, p.qw);
   }
 
+  let legStats = LEG_IDS.map(() => ({ sum: 0, n: 0, stall: 0 }));
   function legRows(st) {
     return LEG_IDS.map((id, i) => {
       const js = st.joints.slice(i * 3, i * 3 + 3);
@@ -460,6 +470,8 @@ export function mountRobotView(hostEl, opts = {}) {
         <td class="px-2 py-1">${js[1].angleDeg.toFixed(0)}</td>
         <td class="px-2 py-1">${js[2].angleDeg.toFixed(0)}</td>
         <td class="px-2 py-1 ${hot}">${Math.round(load)}%</td>
+        <td class="px-2 py-1">${legStats[i].n ? Math.round(legStats[i].sum / legStats[i].n) + '%' : '–'}</td>
+        <td class="px-2 py-1 ${legStats[i].n && legStats[i].stall / legStats[i].n > 0.02 ? 'text-lab-rose' : ''}">${legStats[i].n ? (100 * legStats[i].stall / legStats[i].n).toFixed(1) + '%' : '–'}</td>
         <td class="px-2 py-1">${amps.toFixed(2)}</td>
         <td class="px-2 py-1 ${st.contacts[i] ? 'text-lab-emerald' : 'text-lab-muted'}">${st.contacts[i] ? 'down' : 'up'}</td>
       </tr>`;
@@ -531,7 +543,7 @@ export function mountRobotView(hostEl, opts = {}) {
       <span class="block mt-1 text-[11px] ${st.sagTimeS > 0.005 ? 'text-lab-amber' : 'text-lab-muted'}">${esc(power)}</span>
       ${layoutNote ? `<span class="block mt-1 text-[11px] text-lab-amber">${esc(layoutNote)}</span>` : ''}
       <span class="block mt-1 font-mono text-[11px] text-lab-muted">
-        ${esc(SERVO_SPECS[cfg.servoId].label)} @ ${st.supplyV.toFixed(2)} V (${st.setV.toFixed(1)} V jumper) · ${geom.totalMassKg.toFixed(2)} kg total ·
+        ${esc(SERVO_SPECS[cfg.servoId].label)}${cfg.rearServoId !== 'same' && SERVO_SPECS[cfg.rearServoId] ? ' front, ' + esc(SERVO_SPECS[cfg.rearServoId].label) + ' rear' : ''} @ ${st.supplyV.toFixed(2)} V (${st.setV.toFixed(1)} V jumper) · ${geom.totalMassKg.toFixed(2)} kg total ·
         CoM ${com.x >= 0 ? '+' : ''}${com.x.toFixed(1)} mm fwd, ${com.z >= 0 ? '+' : ''}${com.z.toFixed(1)} mm right ·
         body ${st.posMm.y.toFixed(0)} mm high · roll ${st.rollDeg.toFixed(1)}° pitch ${st.pitchDeg.toFixed(1)}° ·
         ${st.totalCurrentA.toFixed(2)} A · ${esc(c)}
@@ -575,6 +587,14 @@ export function mountRobotView(hostEl, opts = {}) {
       if (!st.held && run.startX === null) run.startX = st.posMm.x;
       if (st.walking && run.walkT0 === null) run.walkT0 = st.t;
       if (scnTime > 2) run.maxTilt = Math.max(run.maxTilt, Math.abs(st.rollDeg), Math.abs(st.pitchDeg));
+      if (scnTime > 0.5 && !st.fallen) {
+        LEG_IDS.forEach((id, i) => {
+          const l = Math.max(st.joints[i * 3].loadPct, st.joints[i * 3 + 1].loadPct, st.joints[i * 3 + 2].loadPct);
+          legStats[i].sum += l;
+          legStats[i].n++;
+          if (l >= 95) legStats[i].stall++;
+        });
+      }
       run.recent.push({ t: st.t, x: st.posMm.x });
       while (run.recent.length && run.recent[0].t < st.t - 3) run.recent.shift();
       history.push({

@@ -155,6 +155,9 @@ function conjRotate(q, v) {
 export function createRobot(opts = {}) {
   if (!mj) throw new Error('MuJoCo is not loaded yet: await initMujoco() first');
   const spec = SERVO_SPECS[opts.servoId] || SERVO_SPECS.mg996r;
+  // Optional stronger servos on the rear legs only: they push the body forward and up steps
+  const rearSpec = SERVO_SPECS[opts.rearServoId] || spec;
+  const legSpec = (def) => (def.sx < 0 ? rearSpec : spec);
   const L = (Number(opts.lengthMm) || 150) / 1000;
   const W = (Number(opts.widthMm) || 82) / 1000;
   const H = ((Number(opts.deckMm) || 32) + 8) / 1000;
@@ -230,17 +233,19 @@ export function createRobot(opts = {}) {
   const legXml = LEGS.map((def) => {
     const hx = def.sx * xSpan;
     const hz = def.sz * zSpan;
+    const ls = legSpec(def);
+    const la = `armature="${f(ls.armatureKgM2)}"`;
     return `
-      <geom type="box" size="0.01 0.01 0.01" pos="${v3(hx, 0, def.sz * (W / 2 - 0.01))}" mass="${f(spec.massKg)}" ${ROBOT_COLLIDE}/>
+      <geom type="box" size="0.01 0.01 0.01" pos="${v3(hx, 0, def.sz * (W / 2 - 0.01))}" mass="${f(ls.massKg)}" ${ROBOT_COLLIDE}/>
       <body name="${def.id}_bracket" pos="${v3(hx, 0, hz)}">
-        <joint name="${def.id}_roll" type="hinge" axis="1 0 0" range="-0.6 0.6"/>
-        <geom type="box" size="0.012 0.012 0.012" mass="${f(0.01 + spec.massKg)}" ${ROBOT_COLLIDE}/>
+        <joint name="${def.id}_roll" type="hinge" axis="1 0 0" range="-0.6 0.6" ${la}/>
+        <geom type="box" size="0.012 0.012 0.012" mass="${f(0.01 + ls.massKg)}" ${ROBOT_COLLIDE}/>
         <body name="${def.id}_thigh">
-          <joint name="${def.id}_hip" type="hinge" axis="0 0 1" range="-1.9 1.9"/>
+          <joint name="${def.id}_hip" type="hinge" axis="0 0 1" range="-1.9 1.9" ${la}/>
           <geom type="capsule" fromto="0 0 0 0 ${f(-l1)} 0" size="${f(linkR)}" mass="${f(thighMass)}" ${ROBOT_COLLIDE}/>
-          <geom type="box" size="0.01 0.01 0.01" pos="0 -0.012 0" mass="${f(spec.massKg)}" ${ROBOT_COLLIDE}/>
+          <geom type="box" size="0.01 0.01 0.01" pos="0 -0.012 0" mass="${f(ls.massKg)}" ${ROBOT_COLLIDE}/>
           <body name="${def.id}_shin" pos="${v3(0, -l1, 0)}">
-            <joint name="${def.id}_knee" type="hinge" axis="0 0 1" range="-2.6 2.6"/>
+            <joint name="${def.id}_knee" type="hinge" axis="0 0 1" range="-2.6 2.6" ${la}/>
             <geom type="capsule" fromto="0 0 0 0 ${f(-l2 + footR)} 0" size="${f(linkR * 0.8)}" mass="${f(shinMass)}" ${ROBOT_COLLIDE}/>
             <geom name="${def.id}_foot" type="sphere" size="${f(footR)}" pos="${v3(0, -l2, 0)}" mass="${f(footMass)}" friction="${f(friction)} 0.005 0.0001" ${ROBOT_COLLIDE}/>
             <site name="${def.id}_touch" type="sphere" size="${f(footR * 1.6)}" pos="${v3(0, -l2, 0)}"/>
@@ -290,7 +295,7 @@ export function createRobot(opts = {}) {
     const jid = mj.mj_name2id(model, OBJ_JOINT, name);
     return {
       name: name.replace('_', ' '),
-      spec,
+      spec: legSpec(LEGS[Math.floor(i / 3)]),
       qadr: jntQposAdr[jid],
       dadr: jntDofAdr[jid],
       act: i,
@@ -474,18 +479,18 @@ export function createRobot(opts = {}) {
 
   // ---- Servo + UBEC ----
   function updateServos(qpos, qvel, ctrlArr, damping, frictionloss) {
-    const vScale = clamp(supplyV / spec.ratedV, 0.3, 1.3);
-    const stall = spec.stallNm * vScale;
-    const freeSpeed = spec.freeRadS * vScale;
-    const b = stall / freeSpeed;
-    const zone = ((spec.deadbandDeg + spec.lashDeg * 0.5) * Math.PI) / 180;
     let amps = 0;
     for (let i = 0; i < servos.length; i++) {
       const s = servos[i];
+      const sp = s.spec;
+      const vScale = clamp(supplyV / sp.ratedV, 0.3, 1.3);
+      const stall = sp.stallNm * vScale;
+      const b = stall / (sp.freeRadS * vScale);
+      const zone = ((sp.deadbandDeg + sp.lashDeg * 0.5) * Math.PI) / 180;
       s.angle = qpos[s.qadr];
       s.speed = qvel[s.dadr];
       if (ctrl.servosOff) {
-        const hold = BACKDRIVE_FRACTION * spec.stallNm;
+        const hold = BACKDRIVE_FRACTION * sp.stallNm;
         damping[s.dadr] = UNPOWERED_DAMPING;
         frictionloss[s.dadr] = hold;
         ctrlArr[s.act] = 0;
@@ -513,7 +518,7 @@ export function createRobot(opts = {}) {
         ctrlArr[s.act] = torque + b * s.speed;
       }
       s.torque = torque;
-      s.current = spec.idleA + spec.stallA * vScale * (Math.abs(torque) / Math.max(1e-6, stall));
+      s.current = sp.idleA + sp.stallA * vScale * (Math.abs(torque) / Math.max(1e-6, stall));
       amps += s.current;
     }
     totalCurrentA = amps;
@@ -585,11 +590,11 @@ export function createRobot(opts = {}) {
     const qvel = data.qvel;
     const vBody = conjRotate(q, { x: qvel[0], y: qvel[1], z: qvel[2] });
     const r2d = 180 / Math.PI;
-    const vScale = clamp(supplyV / spec.ratedV, 0.3, 1.3);
+    const loadOf = (s) => (100 * Math.abs(s.torque)) / (s.spec.stallNm * clamp(supplyV / s.spec.ratedV, 0.3, 1.3));
     let maxLoad = 0;
     let hottest = '';
     servos.forEach(s => {
-      const load = (100 * Math.abs(s.torque)) / (s.spec.stallNm * vScale);
+      const load = loadOf(s);
       if (load > maxLoad) {
         maxLoad = load;
         hottest = s.name;
@@ -630,7 +635,7 @@ export function createRobot(opts = {}) {
       hottestJoint: hottest,
       joints: servos.map(s => ({
         name: s.name, cmdDeg: s.cmd * r2d, angleDeg: s.angle * r2d, torqueNm: s.torque, currentA: s.current,
-        loadPct: (100 * Math.abs(s.torque)) / (s.spec.stallNm * vScale)
+        loadPct: loadOf(s)
       })),
       poses: {
         body: pose(torsoId),
