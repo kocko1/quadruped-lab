@@ -56,8 +56,22 @@ export const COURSES = {
   arena: { label: 'Obstacle arena' },
   slalom: { label: 'Slalom' },
   ramp: { label: 'Ramp and jump' },
-  rough: { label: 'Rough ground' }
+  rough: { label: 'Rough ground' },
+  corridor: { label: 'Tight corridor + dead end' },
+  closet: { label: 'Small room, door behind' },
+  clutter: { label: 'Clutter: low boxes and chair legs' }
 };
+
+// VL53L5CX multizone ToF on the bumper: an 8 x 8 grid of distances over 45° x 45°, up to 4 m, 15 Hz.
+// Zone (row, col): row 0 is the bottom, col 0 the left; each zone is 5.625° wide.
+export const FRONT_SENSORS = {
+  vl53l5cx: { label: 'VL53L5CX 8×8 depth grid + 2 side VL53L0X' },
+  vl53l0x: { label: '3 VL53L0X lines + high VL53L0X' }
+};
+export const L5 = { rows: 8, cols: 8, stepDeg: 5.625, rangeM: 4.0, dt: 1 / 15, noise: 0.02, tiltRad: -5 * Math.PI / 180 };   // mounted 5° nose-down
+export function l5ZoneAngles(row, col) {
+  return { az: (3.5 - col) * L5.stepDeg * Math.PI / 180, el: (row - 3.5) * L5.stepDeg * Math.PI / 180 };
+}
 
 // ToF sensors: three on the front bumper (yaw positive to the left) and one high above the centre.
 // A wall reads the same on the centre and high sensors; a ramp reads farther on the high one.
@@ -136,6 +150,43 @@ function buildCourse(course) {
     boxes.push({ cx: x0 + run / 2, cy: top / 2 - thick, cz: 0, hx: len / 2, hy: thick, hz: 0.4, rotZ: ang, rotY: 0, kind: 'ramp' });
     boxes.push({ cx: x0 + run + table / 2, cy: top / 2, cz: 0, hx: table / 2, hy: top / 2, hz: 0.4, rotZ: 0, rotY: 0, kind: 'table' });
     boxes.push({ cx: x0 + run + table + run / 2, cy: top / 2 - thick, cz: 0, hx: len / 2, hy: thick, hz: 0.4, rotZ: -ang, rotY: 0, kind: 'ramp' });
+  } else if (course === 'corridor') {
+    // An 0.8 m corridor (narrower than the car's ~1.1 m U-turn), a left bend, a 0.5 m doorway and a dead end
+    wall(0.3, -0.4, 1.5, 0.03);
+    wall(0.7, 0.4, 1.9, 0.03);
+    wall(-1.2, 0, 0.03, 0.4);
+    wall(2.6, -1.1, 0.03, 1.5);
+    wall(1.8, -1.5, 0.03, 1.1);
+    wall(2.2, -2.6, 0.4, 0.03);
+    wall(1.86, -1.4, 0.06, 0.03);
+    wall(2.54, -1.4, 0.06, 0.03);
+  } else if (course === 'closet') {
+    // A 1.4 x 1.1 m room with one 0.55 m door in the wall behind the car: narrower than its
+    // U-turn, so getting out takes a multi-point turn
+    wall(-0.5, -0.4125, 0.03, 0.1375);
+    wall(-0.5, 0.4125, 0.03, 0.1375);
+    wall(0.9, 0, 0.03, 0.55);
+    wall(0.2, -0.55, 0.7, 0.03);
+    wall(0.2, 0.55, 0.7, 0.03);
+  } else if (course === 'clutter') {
+    // A 4 x 4 m room with things a bumper line misses: 4 cm boxes (below the bumper sensors) and thin
+    // chair legs (between their beams)
+    const half = 2;
+    wall(0, -half, half, 0.05);
+    wall(0, half, half, 0.05);
+    wall(-half, 0, 0.05, half);
+    wall(half, 0, 0.05, half);
+    const rr = rng(21);
+    for (let i = 0; i < 12; i++) {
+      const cx = -1.6 + rr() * 3.2;
+      const cz = -1.6 + rr() * 3.2;
+      if (Math.hypot(cx + 0.8, cz) < 0.6) continue;
+      boxes.push({ cx, cy: 0.02, cz, hx: 0.08 + rr() * 0.1, hy: 0.02, hz: 0.08 + rr() * 0.1, rotZ: 0, rotY: rr() * Math.PI, kind: 'block' });
+    }
+    // two chairs: four 1.5 cm legs each, 40 cm apart
+    [[0.6, 0.7], [-0.2, -0.9]].forEach(([x, z]) => {
+      [[0, 0], [0.4, 0], [0, 0.4], [0.4, 0.4]].forEach(([dx, dz]) => cyls.push({ cx: x + dx, cz: z + dz, r: 0.015, hy: 0.22, kind: 'leg' }));
+    });
   } else if (course === 'rough') {
     const r = rng(11);
     for (let i = 0; i < 90; i++) {
@@ -160,6 +211,11 @@ export function createCar(opts = {}) {
   const course = COURSES[opts.course] ? opts.course : 'arena';
   const steerServo = SERVO_SPECS.ds3218;
   const tireMu = Number(opts.tireFriction) || 1.0;
+  const frontSensor = FRONT_SENSORS[opts.frontSensor] ? opts.frontSensor : 'vl53l5cx';
+  const useL5 = frontSensor === 'vl53l5cx';
+  // With the 8x8 grid in front, the two single sensors stay on the bumper corners
+  const sideYawL5 = Number(opts.sideYawL5) || 0.52;   // side sensors stay at 30°: they guard the car's flanks in K-turns
+  const sensors = TOF_SENSORS.map(t => (useL5 && t.id === 'left' ? { ...t, yaw: sideYawL5 } : useL5 && t.id === 'right' ? { ...t, yaw: -sideYawL5 } : t));
 
   // 1/10-scale-ish short car
   const wheelbase = 0.26;
@@ -186,7 +242,7 @@ export function createCar(opts = {}) {
   const motorArmature = 2.5e-4;          // rotor inertia reflected to one wheel
 
   const { boxes, cyls } = buildCourse(course);
-  const startX = course === 'slalom' ? -0.8 : course === 'arena' ? 0 : -0.8;
+  const startX = course === 'closet' ? 0.2 : course === 'arena' ? 0 : -0.8;
   const STATIC = 'contype="1" conaffinity="2"';
   const CAR = 'contype="2" conaffinity="1"';
 
@@ -222,9 +278,9 @@ export function createCar(opts = {}) {
       </body>`;
   }).join('');
 
-  const tofXml = TOF_SENSORS.map(s =>
+  const tofXml = sensors.map(s =>
     `<site name="tof_${s.id}" pos="${v3(chassis.hx - (s.y > 0.03 ? 0.02 : 0), s.y, s.z)}" euler="0 ${f(s.yaw)} 0" size="0.006"/>`
-  ).join('\n      ');
+  ).join('\n      ') + `\n      <site name="l5" pos="${v3(chassis.hx, 0.01, 0)}" euler="0 0 ${f(L5.tiltRad)}" size="0.006"/>`;
 
   const driven = drive === '4wd' ? WHEELS.map(w => w.id) : ['RL', 'RR'];
   const xml = `<mujoco model="rc_car">
@@ -280,6 +336,13 @@ export function createCar(opts = {}) {
   }));
   const steerActs = [mj.mj_name2id(model, OBJ_ACT, 'FL_servo'), mj.mj_name2id(model, OBJ_ACT, 'FR_servo')];
   const tofSites = TOF_SENSORS.map(s => mj.mj_name2id(model, OBJ_SITE, `tof_${s.id}`));
+  const l5Site = mj.mj_name2id(model, OBJ_SITE, 'l5');
+  const zones = new Float64Array(L5.rows * L5.cols).fill(L5.rangeM);
+  const zoneDirLocal = [];
+  for (let row = 0; row < L5.rows; row++) for (let col = 0; col < L5.cols; col++) {
+    const { az, el } = l5ZoneAngles(row, col);
+    zoneDirLocal.push([Math.cos(el) * Math.cos(az), Math.sin(el), -Math.cos(el) * Math.sin(az)]);   // x fwd, y up, z right
+  }
   mj.mj_forward(model, data);
   const totalMassKg = model.body_subtreemass[carId];
 
@@ -300,7 +363,7 @@ export function createCar(opts = {}) {
     escRev: false, escBraked: false,                 // the ESC's own forward/brake/reverse state
     out: { mode: 'manual', flags: {}, vEst: 0, vFull: 0 }
   };
-  const brain = createCarBrain({ wheelbaseM: wheelbase, steerMaxRad: STEER_MAX, tofRangeM: TOF_RANGE_M });
+  const brain = createCarBrain({ wheelbaseM: wheelbase, steerMaxRad: STEER_MAX, tofRangeM: TOF_RANGE_M, sideYaw: sensors[0].yaw, l5HeightM: rideY + 0.01 });
   const noise = rng(3);
   const tof = TOF_SENSORS.map(() => TOF_RANGE_M);
   let simTime = 0;
@@ -340,6 +403,28 @@ export function createCar(opts = {}) {
     ctrl.tofFresh = true;
   }
 
+  // VL53L5CX: one ray per zone, from the bumper, in the car's frame turned into the world frame
+  function readZones() {
+    const sx = data.site_xpos;
+    const m = data.site_xmat;
+    const o = 9 * l5Site;
+    pnt[0] = sx[3 * l5Site]; pnt[1] = sx[3 * l5Site + 1]; pnt[2] = sx[3 * l5Site + 2];
+    for (let k = 0; k < zones.length; k++) {
+      const [lx, ly, lz] = zoneDirLocal[k];
+      vec[0] = m[o] * lx + m[o + 1] * ly + m[o + 2] * lz;
+      vec[1] = m[o + 3] * lx + m[o + 4] * ly + m[o + 5] * lz;
+      vec[2] = m[o + 6] * lx + m[o + 7] * ly + m[o + 8] * lz;
+      let dist = -1;
+      try {
+        dist = mj.mj_ray(model, data, pnt, vec, null, true, carId, geomId, null);
+      } catch (err) {
+        dist = -1;
+      }
+      zones[k] = dist >= 0 && dist < L5.rangeM ? clamp(dist * (1 + (noise() - 0.5) * 2 * L5.noise), 0.02, L5.rangeM) : L5.rangeM;
+    }
+    ctrl.zonesFresh = true;
+  }
+
   // IMU as the MPU6050 would see it: orientation (as its DMP gives it), gyro and accelerometer
   function readImu() {
     const sd = data.sensordata;
@@ -375,7 +460,7 @@ export function createCar(opts = {}) {
 
   function controlStep() {
     const out = brain.step({
-      tof: { dist: tof, fresh: ctrl.tofFresh },
+      tof: { dist: tof, fresh: ctrl.tofFresh, zones: useL5 ? zones : null, zonesFresh: ctrl.zonesFresh },
       imu: readImu(),
       autopilot: ctrl.autopilot,
       assist: ctrl.assist,
@@ -385,6 +470,7 @@ export function createCar(opts = {}) {
       maxThrottle: ctrl.maxThrottle
     }, CONTROL_DT);
     ctrl.tofFresh = false;
+    ctrl.zonesFresh = false;
     ctrl.accSum = { x: 0, y: 0, z: 0, n: 0 };
     ctrl.out = out;
     // Steering servo: DS3218 at ~0.14 s per 60 deg, with a 1:1 linkage to the knuckles
@@ -463,6 +549,13 @@ export function createCar(opts = {}) {
     if (ctrl.ctrlAccum >= CONTROL_DT - 1e-9) {
       ctrl.ctrlAccum -= CONTROL_DT;
       controlStep();
+    }
+    if (useL5) {
+      ctrl.l5Accum = (ctrl.l5Accum || 0) + PHYSICS_DT;
+      if (ctrl.l5Accum >= L5.dt - 1e-9) {
+        ctrl.l5Accum -= L5.dt;
+        readZones();
+      }
     }
     ctrl.tofAccum += PHYSICS_DT;
     if (ctrl.tofAccum >= TOF_DT - 1e-9) {
@@ -559,7 +652,16 @@ export function createCar(opts = {}) {
       assists: ctrl.out.flags,
       vEstMs: ctrl.out.vEst,
       vFullMs: ctrl.out.vFull,
+      brain: ctrl.out.debug,
       diverged,
+      frontSensor,
+      zones: useL5 ? Array.from(zones) : null,
+      zoneOrigin: useL5 ? { x: sx[3 * l5Site], y: sx[3 * l5Site + 1], z: sx[3 * l5Site + 2] } : null,
+      zoneDirs: useL5 ? zoneDirLocal.map(([lx, ly, lz]) => {
+        const o = 9 * l5Site;
+        return { x: sm[o] * lx + sm[o + 1] * ly + sm[o + 2] * lz, y: sm[o + 3] * lx + sm[o + 4] * ly + sm[o + 5] * lz, z: sm[o + 6] * lx + sm[o + 7] * ly + sm[o + 8] * lz };
+      }) : null,
+      view: ctrl.out.view || null,
       tof: TOF_SENSORS.map((s, i) => {
         const site = tofSites[i];
         return {
@@ -580,7 +682,7 @@ export function createCar(opts = {}) {
   return {
     geometry: {
       wheelbase, track, wheelR, wheelW, chassis, totalMassKg, course, boxes, cyls, drive,
-      motor, battery, tofRangeM: TOF_RANGE_M, steerMaxDeg: STEER_MAX * 180 / Math.PI
+      motor, battery, tofRangeM: TOF_RANGE_M, frontSensor, steerMaxDeg: STEER_MAX * 180 / Math.PI
     },
     setDrive({ throttle, steer, autopilot, maxThrottle, assist, brake } = {}) {
       if (brake !== undefined) ctrl.brake = Boolean(brake);

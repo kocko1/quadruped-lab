@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { loadMujocoInPage } from './mujoco-loader.js';
-import { initCarPhysics, createCar, MOTORS, BATTERIES, COURSES, TOF_SENSORS } from './sandbox3d-mujoco-car.js';
+import { initCarPhysics, createCar, MOTORS, BATTERIES, COURSES, TOF_SENSORS, FRONT_SENSORS, L5 } from './sandbox3d-mujoco-car.js';
 import { drawPlot, esc } from './bench-plot.js';
 
 const PLOT_SECONDS = 10;
@@ -10,7 +10,7 @@ const KEY_STEER_RATE = 4;     // 1/s: how fast the keyboard steering reaches ful
 const KEY_THROTTLE_RATE = 3;  // 1/s
 
 export function mountCarSim(hostEl) {
-  const cfg = { course: 'arena', motorId: 'brushed370', batteryId: 'lipo2s', drive: '4wd', maxThrottle: 0.6, timeScale: 1, assist: true };
+  const cfg = { course: 'arena', motorId: 'brushed370', batteryId: 'lipo2s', drive: '4wd', maxThrottle: 0.6, timeScale: 1, assist: true, frontSensor: 'vl53l5cx' };
   const sel = 'rounded-md bg-lab-inset border border-lab-border px-2 py-1 text-lab-fg';
   const opt = (obj) => Object.entries(obj).map(([id, o]) => `<option value="${id}">${esc(o.label)}</option>`).join('');
   hostEl.innerHTML = `
@@ -29,7 +29,8 @@ export function mountCarSim(hostEl) {
           <button type="button" data-c="cam" class="ui-btn px-3 py-1.5 text-xs">Camera: chase</button>
           <button type="button" data-c="assist" class="ui-btn px-3 py-1.5 text-xs" title="Throttle ramp, anti-wheelie, steering limit, rollover guard, ramp and crest limits, pitch control in the air, emergency braking">Driver assist: on</button>
         </div>
-        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+        <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
+          <label class="flex flex-col gap-1 text-lab-muted">Front sensor<select data-cfg="frontSensor" class="${sel}">${opt(FRONT_SENSORS)}</select></label>
           <label class="flex flex-col gap-1 text-lab-muted">Course<select data-cfg="course" class="${sel}">${opt(COURSES)}</select></label>
           <label class="flex flex-col gap-1 text-lab-muted">Motor<select data-cfg="motorId" class="${sel}">${opt(MOTORS)}</select></label>
           <label class="flex flex-col gap-1 text-lab-muted">Battery<select data-cfg="batteryId" class="${sel}">${opt(BATTERIES)}</select></label>
@@ -175,7 +176,7 @@ export function mountCarSim(hostEl) {
     while (g.children.length) g.remove(g.children[0]);
   }
 
-  const KIND_COLORS = { wall: 0x334155, block: 0xb45309, ramp: 0x0e7490, table: 0x155e75, bump: 0x475569, cone: 0xf97316 };
+  const KIND_COLORS = { wall: 0x334155, block: 0xb45309, ramp: 0x0e7490, table: 0x155e75, bump: 0x475569, cone: 0xf97316, leg: 0x94a3b8 };
   function buildCourse(geom) {
     disposeGroup(courseGroup);
     geom.boxes.forEach((b) => {
@@ -185,7 +186,8 @@ export function mountCarSim(hostEl) {
       courseGroup.add(m);
     });
     geom.cyls.forEach((c) => {
-      const m = new THREE.Mesh(new THREE.ConeGeometry(c.r, c.hy * 2, 18), mat(KIND_COLORS[c.kind] || 0xf97316));
+      const shape = c.kind === 'leg' ? new THREE.CylinderGeometry(c.r, c.r, c.hy * 2, 12) : new THREE.ConeGeometry(c.r, c.hy * 2, 18);
+      const m = new THREE.Mesh(shape, mat(KIND_COLORS[c.kind] || 0xf97316));
       m.position.set(c.cx, c.hy, c.cz);
       courseGroup.add(m);
     });
@@ -221,6 +223,14 @@ export function mountCarSim(hostEl) {
       carGroup.add(g);
       wheelGroups.push(g);
     }
+    // The 8x8 grid's 64 hits, as dots coloured by distance
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(64 * 3), 3));
+    pg.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(64 * 3), 3));
+    const dots = new THREE.Points(pg, new THREE.PointsMaterial({ size: 0.035, vertexColors: true, transparent: true, opacity: 0.95 }));
+    dots.visible = geom.frontSensor === 'vl53l5cx';
+    carGroup.add(dots);
+    carGroup.userData.dots = dots;
     for (let i = 0; i < TOF_SENSORS.length; i++) {
       const lg = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0)]);
       const line = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85 }));
@@ -252,7 +262,7 @@ export function mountCarSim(hostEl) {
     if (car) car.dispose();
     car = null;
     try {
-      car = createCar({ course: cfg.course, motorId: cfg.motorId, batteryId: cfg.batteryId, drive: cfg.drive });
+      car = createCar({ course: cfg.course, motorId: cfg.motorId, batteryId: cfg.batteryId, drive: cfg.drive, frontSensor: cfg.frontSensor });
     } catch (err) {
       statusEl.textContent = `Could not build the car: ${err && err.message ? err.message : err}`;
       statusEl.classList.add('text-lab-rose');
@@ -309,6 +319,25 @@ export function mountCarSim(hostEl) {
     </div>`;
   }
 
+  // Near red, far blue; no hit dark
+  function depthColor(d) {
+    if (d === null) return [0.12, 0.16, 0.23];
+    const t = Math.min(1, d / 2.5);
+    return [1 - 0.8 * t, 0.35 + 0.45 * (1 - Math.abs(t - 0.5) * 2), 0.25 + 0.75 * t];
+  }
+  function depthCells(z) {
+    let html = '';
+    for (let row = 7; row >= 0; row--) {
+      for (let col = 0; col < 8; col++) {
+        const d = z[row * 8 + col];
+        const hit = d < L5.rangeM * 0.98;
+        const [r, g, b] = depthColor(hit ? d : null);
+        html += `<div title="${hit ? Math.round(d * 100) + ' cm' : 'nothing in range'}" class="aspect-square text-[7px] leading-none flex items-center justify-center text-black/70" style="background:rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})">${hit && d < 1 ? Math.round(d * 10) : ''}</div>`;
+      }
+    }
+    return html;
+  }
+
   function verdict(st) {
     const g = car.geometry;
     let cls = 'text-lab-emerald';
@@ -320,7 +349,11 @@ export function mountCarSim(hostEl) {
       cls = 'text-lab-rose';
       msg = 'Upside down. Press R to put it back on its wheels.';
     } else if (st.autopilot) {
-      msg = st.backingOut ? 'Autopilot: boxed in, reversing out.' : st.autopilotMode === 'turn' ? 'Autopilot: turning toward open space.' : 'Autopilot: driving, steering around obstacles with the ToF sensors.';
+      const b = st.brain || {};
+      const toGo = b.target !== undefined ? Math.round(Math.abs(Math.atan2(Math.sin(b.target - b.yaw), Math.cos(b.target - b.yaw))) * 180 / Math.PI) : 0;
+      msg = st.autopilotMode === 'reverse' || st.autopilotMode === 'turn'
+        ? `Autopilot: K-turn ${b.dir > 0 ? 'to the left' : 'to the right'}, leg ${(b.legs || 0) + 1} ${st.autopilotMode === 'reverse' ? 'backward' : 'forward'}, ${toGo}° to go toward the most open direction it remembers.`
+        : 'Autopilot: driving, braking for walls in time and steering toward open space.';
     } else {
       msg = cfg.assist ? 'Manual driving with driver assists. Press P to hand over to the autopilot.' : 'Manual driving, assists off: nothing stops a wheelie or a rollover.';
     }
@@ -395,8 +428,26 @@ export function mountCarSim(hostEl) {
 
       applyPose(carGroup.userData.body, st.poses.car);
       st.poses.wheels.forEach((p, i) => applyPose(wheelGroups[i], p));
+      const dots = carGroup.userData.dots;
+      if (dots && st.zones) {
+        const pos = dots.geometry.attributes.position;
+        const col = dots.geometry.attributes.color;
+        st.zones.forEach((d, k) => {
+          const dir = st.zoneDirs[k];
+          const hit = d < L5.rangeM * 0.98;
+          const dd = hit ? d : 0;
+          pos.setXYZ(k, st.zoneOrigin.x + dir.x * dd, st.zoneOrigin.y + dir.y * dd, st.zoneOrigin.z + dir.z * dd);
+          const c = depthColor(hit ? d : null);
+          col.setXYZ(k, c[0], c[1], c[2]);
+        });
+        pos.needsUpdate = true;
+        col.needsUpdate = true;
+        dots.geometry.computeBoundingSphere();
+      }
+      const hideCentre = car.geometry.frontSensor === 'vl53l5cx';
       st.tof.forEach((t, i) => {
         const line = rayLines[i];
+        line.visible = !(hideCentre && (t.id === 'center' || t.id === 'high'));
         const pos = line.geometry.attributes.position;
         pos.setXYZ(0, t.from.x, t.from.y, t.from.z);
         pos.setXYZ(1, t.from.x + t.dir.x * t.distM, t.from.y + t.dir.y * t.distM, t.from.z + t.dir.z * t.distM);
@@ -434,7 +485,20 @@ export function mountCarSim(hostEl) {
           <div class="text-[11px] ${st.batteryPct < 20 ? 'text-lab-amber' : 'text-lab-muted'}">${st.batteryV.toFixed(2)} V · ${st.currentA.toFixed(1)} A</div>
           <div class="text-[11px] ${st.autopilot ? 'text-amber-300' : 'text-lab-muted'}">${st.autopilot ? 'AUTOPILOT' : 'MANUAL'}${st.airborne ? ' · AIRBORNE' : ''}</div>
           ${st.assists && st.assists.autoBrake ? '<div class="text-[11px] text-rose-300">AUTO BRAKE</div>' : st.assists && (st.assists.wheelie || st.assists.rollGuard) ? '<div class="text-[11px] text-amber-300">STABILITY</div>' : st.assists && (st.assists.onRamp || st.assists.rampAhead) ? '<div class="text-[11px] text-sky-300">RAMP</div>' : ''}`;
-        tofEl.innerHTML = `<div class="text-[10px] uppercase text-lab-muted font-semibold">VL53L0X time-of-flight sensors (the high one tells a ramp from a wall)</div>${st.tof.map(tofRow).join('')}`;
+        if (st.zones) {
+          const sides = st.tof.filter(t => t.id === 'left' || t.id === 'right');
+          tofEl.innerHTML = `<div class="text-[10px] uppercase text-lab-muted font-semibold">VL53L5CX 8×8 depth grid (top row up, as the car sees it)</div>
+            <div class="flex gap-3 items-start">
+              <div class="grid grid-cols-8 gap-px w-40 shrink-0 rounded overflow-hidden border border-lab-border">${depthCells(st.zones)}</div>
+              <div class="flex-1 space-y-1 text-[10px] font-mono text-lab-muted">
+                ${st.view ? `<div>path clear <span class="text-white">${st.view.pathC >= 3.9 ? '4 m+' : Math.round(st.view.pathC * 100) + ' cm'}</span></div>
+                <div>heading for the gap at <span class="text-white">${Math.round(-st.view.gapAz * 180 / Math.PI)}°</span></div>
+                <div>${st.view.ramp ? '<span class="text-sky-300">ramp ahead</span>' : 'no ramp'} · ${st.view.cols.some(c => c.low && c.clear < 3) ? '<span class="text-amber-300">low obstacle seen</span>' : 'nothing low'}</div>` : ''}
+              </div>
+            </div>${sides.map(tofRow).join('')}`;
+        } else {
+          tofEl.innerHTML = `<div class="text-[10px] uppercase text-lab-muted font-semibold">VL53L0X time-of-flight sensors (the high one tells a ramp from a wall)</div>${st.tof.map(tofRow).join('')}`;
+        }
         verdict(st);
         statusEl.textContent = `${COURSES[cfg.course].label} · t ${st.t.toFixed(1)} s${cfg.timeScale !== 1 ? ' · slow motion' : ''}`;
       }

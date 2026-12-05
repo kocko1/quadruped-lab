@@ -167,6 +167,14 @@ export function mountCarApp() {
     }
   }
   function onLine(line) {
+    if (line.startsWith('Z,')) {
+      const v = line.slice(2).split(',').map(Number);
+      if (v.length === 64) {
+        serial.zones = v.map(mm => mm / 1000);
+        if (app.ws === 'firmware') drawZones();
+      }
+      return;
+    }
     if (line.startsWith('T,')) {
       const p = line.split(',');
       if (p.length >= 9) {
@@ -475,6 +483,10 @@ export function mountCarApp() {
     { group: 'ESC & motor', key: 'escRangeUs', label: 'Range', unit: '± µs', min: 200, max: 600, step: 10 },
     { group: 'ESC & motor', key: 'escReversed', label: 'Reverse motor', type: 'bool' },
     { group: 'ESC & motor', key: 'maxThrottlePct', label: 'Throttle limit', unit: '%', min: 10, max: 100, step: 5, live: 'limit', hint: 'Start at 40 % and raise it once you trust the car.' },
+    { group: 'Front sensor', key: 'frontSensor', label: 'Front sensor', type: 'select', options: [['vl53l5cx', 'VL53L5CX 8×8 depth grid (2 side VL53L0X)'], ['vl53l0x', '3 VL53L0X lines + high VL53L0X']] },
+    { group: 'Front sensor', key: 'l5TiltDeg', label: '8×8 mount tilt (down)', unit: '°', min: 0, max: 15, step: 1, hint: 'Tilted about 5° down, the middle rows also sweep low things. Match the real mount.' },
+    { group: 'Front sensor', key: 'l5FlipCols', label: 'Flip the 8×8 image left-right', type: 'bool', hint: 'Hold a hand to the car\'s left: the depth image in Firmware should light up on the left.' },
+    { group: 'Front sensor', key: 'l5FlipRows', label: 'Flip the 8×8 image up-down', type: 'bool' },
     { group: 'Driver assists', key: 'assist', label: 'Assists in manual driving', type: 'bool', live: 'assist', hint: 'Throttle ramp, anti-wheelie, steering limit, rollover guard, ramp and crest limits, pitch control in the air, emergency braking.' },
     { group: 'Driver assists', key: 'topSpeedKmh', label: 'Top speed at full throttle (first guess)', unit: 'km/h', min: 4, max: 60, step: 1, hint: 'The car learns the real figure while it drives; the simulator shows yours.' },
     { group: 'Driver assists', key: 'latMaxG', label: 'Cornering limit', unit: 'g', min: 0.3, max: 1, step: 0.05, hint: 'Steering is reduced at speed to stay under this sideways acceleration.' },
@@ -534,6 +546,7 @@ export function mountCarApp() {
           ${SETUP_FIELDS.filter(f => f.group === g).map(f => {
             const v = app.config[f.key];
             if (f.type === 'bool') return `<label class="flex items-center gap-2 text-xs text-lab-fg"><input type="checkbox" data-cfg-key="${f.key}" ${v ? 'checked' : ''}> ${esc(f.label)}</label>`;
+            if (f.type === 'select') return `<label class="flex flex-col gap-1 text-[11px] text-lab-muted">${esc(f.label)}<select data-cfg-key="${f.key}" class="rounded-md bg-lab-inset border border-lab-border px-2 py-1 text-lab-fg">${f.options.map(([v, lbl]) => `<option value="${v}" ${v === app.config[f.key] ? 'selected' : ''}>${esc(lbl)}</option>`).join('')}</select></label>`;
             if (f.type === 'text') return `<label class="flex flex-col gap-1 text-[11px] text-lab-muted">${esc(f.label)}<input type="text" data-cfg-key="${f.key}" value="${esc(v)}" maxlength="31" class="rounded-md bg-lab-inset border border-lab-border px-2 py-1 text-lab-fg font-mono"></label>`;
             return `<label class="block text-[11px] text-lab-muted">
               <span class="flex justify-between"><span>${esc(f.label)}${f.live ? ' <span class="px-1 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[9px]">LIVE</span>' : ''}</span><span data-val="${f.key}" class="font-mono text-lab-fg">${v} ${f.unit}</span></span>
@@ -551,7 +564,7 @@ export function mountCarApp() {
     const f = SETUP_FIELDS.find(x => x.key === key);
     if (!f) return;
     if (f.type === 'bool') app.config[key] = el.checked;
-    else if (f.type === 'text') app.config[key] = el.value;
+    else if (f.type === 'text' || f.type === 'select') app.config[key] = el.value;
     else app.config[key] = Number(el.value);
     if (f.type !== 'text') app.config = normalizeCarConfig(app.config);
     saveApp();
@@ -664,6 +677,10 @@ export function mountCarApp() {
           <h2 class="text-sm font-semibold text-white">Live telemetry</h2>
           <canvas data-tele="tof" class="w-full h-[110px] rounded-lg border border-lab-border bg-lab-inset"></canvas>
           <canvas data-tele="drive" class="w-full h-[110px] rounded-lg border border-lab-border bg-lab-inset"></canvas>
+          <div class="flex gap-3 items-start">
+            <canvas data-zones width="160" height="160" class="w-28 h-28 shrink-0 rounded-lg border border-lab-border bg-lab-inset"></canvas>
+            <div class="text-[11px] text-lab-muted">VL53L5CX 8×8 from the car (near red, far blue), top row up as the car sees it. Hold a hand to the car's left: the left of the image should light up. If not, flip it in Setup.</div>
+          </div>
           <canvas data-tele="imu" class="w-full h-[100px] rounded-lg border border-lab-border bg-lab-inset"></canvas>
           <canvas data-tele="bat" class="w-full h-[90px] rounded-lg border border-lab-border bg-lab-inset"></canvas>
         </section>
@@ -754,7 +771,22 @@ export function mountCarApp() {
     flash.busy = false;
     flashUi();
   }
+  function drawZones() {
+    const cv = panes.firmware.querySelector('[data-zones]');
+    if (!cv || !serial.zones) return;
+    const ctx = cv.getContext('2d');
+    const cell = cv.width / 8;
+    for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
+      const d = serial.zones[row * 8 + col];
+      const hit = d < 3.9;
+      const t = Math.min(1, d / 2.5);
+      ctx.fillStyle = hit ? `rgb(${Math.round(255 * (1 - 0.8 * t))},${Math.round(255 * (0.35 + 0.45 * (1 - Math.abs(t - 0.5) * 2)))},${Math.round(255 * (0.25 + 0.75 * t))})` : '#1e293b';
+      ctx.fillRect(col * cell, (7 - row) * cell, cell - 1, cell - 1);
+    }
+  }
+
   function drawTelemetry() {
+    drawZones();
     const p = panes.firmware;
     const c = (k) => p.querySelector(`[data-tele="${k}"]`);
     if (!c('tof')) return;
@@ -947,7 +979,7 @@ export function mountCarApp() {
       const y = document.getElementById('carMain').scrollTop;
       renderHardware();
       document.getElementById('carMain').scrollTop = y;
-    } else if (t.dataset.cfgKey && (t.type === 'checkbox' || t.type === 'text')) onSetupInput(t);
+    } else if (t.dataset.cfgKey && (t.type === 'checkbox' || t.type === 'text' || t.tagName === 'SELECT')) onSetupInput(t);
     else if (t.dataset.flashPort !== undefined) flash.port = t.value;
   });
   document.addEventListener('input', (e) => {
