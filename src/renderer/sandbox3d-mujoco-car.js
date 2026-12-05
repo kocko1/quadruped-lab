@@ -363,7 +363,11 @@ export function createCar(opts = {}) {
     escRev: false, escBraked: false,                 // the ESC's own forward/brake/reverse state
     out: { mode: 'manual', flags: {}, vEst: 0, vFull: 0 }
   };
-  const brain = createCarBrain({ wheelbaseM: wheelbase, steerMaxRad: STEER_MAX, tofRangeM: TOF_RANGE_M, sideYaw: sensors[0].yaw, l5HeightM: rideY + 0.01 });
+  // The control loop: the built-in one (car-autopilot.js), or the sketch's own C++ (opts.controller,
+  // from cpp-sim.js). If the C++ fails mid-run, the built-in one takes over and the error is reported.
+  const jsBrain = createCarBrain({ wheelbaseM: wheelbase, steerMaxRad: STEER_MAX, tofRangeM: TOF_RANGE_M, sideYaw: sensors[0].yaw, l5HeightM: rideY + 0.01 });
+  let brain = opts.controller || jsBrain;
+  let controllerError = null;
   const noise = rng(3);
   const tof = TOF_SENSORS.map(() => TOF_RANGE_M);
   let simTime = 0;
@@ -459,7 +463,7 @@ export function createCar(opts = {}) {
   }
 
   function controlStep() {
-    const out = brain.step({
+    const inp = {
       tof: { dist: tof, fresh: ctrl.tofFresh, zones: useL5 ? zones : null, zonesFresh: ctrl.zonesFresh },
       imu: readImu(),
       autopilot: ctrl.autopilot,
@@ -468,7 +472,17 @@ export function createCar(opts = {}) {
       steer: ctrl.steer,
       brake: ctrl.brake,
       maxThrottle: ctrl.maxThrottle
-    }, CONTROL_DT);
+    };
+    let out;
+    try {
+      out = brain.step(inp, CONTROL_DT);
+    } catch (err) {
+      if (brain === jsBrain) throw err;
+      controllerError = `${err && err.message ? err.message : err} (at ${simTime.toFixed(2)} s)`;
+      brain = jsBrain;
+      jsBrain.reset();
+      out = brain.step(inp, CONTROL_DT);
+    }
     ctrl.tofFresh = false;
     ctrl.zonesFresh = false;
     ctrl.accSum = { x: 0, y: 0, z: 0, n: 0 };
@@ -653,6 +667,8 @@ export function createCar(opts = {}) {
       vEstMs: ctrl.out.vEst,
       vFullMs: ctrl.out.vFull,
       brain: ctrl.out.debug,
+      controller: brain === jsBrain ? 'builtin' : 'cpp',
+      controllerError,
       diverged,
       frontSensor,
       zones: useL5 ? Array.from(zones) : null,
@@ -698,6 +714,15 @@ export function createCar(opts = {}) {
           if (!on) { ctrl.throttle = 0; ctrl.steer = 0; }
         }
       }
+    },
+    // Swap the control loop mid-run (null: the built-in one)
+    setController(c) {
+      brain = c || jsBrain;
+      controllerError = null;
+      if (brain.reset) brain.reset();
+    },
+    controllerSerial() {
+      return brain.serial ? brain.serial() : [];
     },
     step,
     getState,

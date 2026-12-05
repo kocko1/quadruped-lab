@@ -4,6 +4,7 @@
 import { mountCarSim } from './car-sim-entry.js';
 import { CAR_PARTS, CAR_PINS, CAR_STEPS, CAR_LESSONS, CAR_TROUBLE, wiringSvg, loadLearnStore, saveLearnStore } from './car-learn.js';
 import { CAR_CONFIG_DEFAULTS, normalizeCarConfig, buildCarFirmware } from './car-firmware.js';
+import { replaceCarControl } from './cpp-sim.js';
 import { drawPlot, esc } from './bench-plot.js';
 
 const APP_KEY = 'quadruped_lab_car_app_v1';
@@ -284,7 +285,8 @@ export function mountCarApp() {
     $('carSidebarTitle').textContent = WORKSPACES[ws].sidebar;
     const sub = ws === 'hardware' ? ' / ' + HW_SECTIONS.find(h => h[0] === app.hw)[1] : ws === 'learn' ? ' / ' + (CAR_LESSONS.find(l => l.id === app.lesson) || CAR_LESSONS[0]).title : '';
     $('carBreadcrumb').textContent = `RC Car / ${WORKSPACES[ws].label}${sub}`;
-    if (ws === 'sim' && !simApi) simApi = mountCarSim(panes.sim);
+    if (ws === 'sim' && !simApi) simApi = mountCarSim(panes.sim, simHooks);
+    else if (ws === 'sim') simApi.refreshCode();   // follow changed Setup values, unless the code was edited
     RENDER[ws]();
     if (opts.scrollTo) {
       const el = document.getElementById(opts.scrollTo);
@@ -600,6 +602,24 @@ export function mountCarApp() {
     saveSketch();
     if (editor) editor.setValue(text);
   }
+  // The simulator's MCU Code drawer reads and writes the sketch's CONTROL LOOP section
+  const simHooks = {
+    getConfig: () => app.config,
+    getSketch: () => sketchText(),
+    putIntoSketch(code) {
+      let text = replaceCarControl(sketchText(), code);
+      if (text === null) {
+        if (!window.confirm('The Firmware sketch has no CONTROL LOOP section (it is an older one). Rebuild it from the Setup values with this control loop?')) return false;
+        text = buildCarFirmware(app.config, code);
+      }
+      setSketch(text, true);
+      if (app.ws === 'firmware') renderFirmwareSide();
+      toast('Control loop put into the Firmware sketch.');
+      return true;
+    },
+    toast: (msg) => toast(msg)
+  };
+
   function regenerate(force) {
     if (sketch.edited && !force && !window.confirm('The sketch has your own edits. Replace it with a fresh one from the Setup values?')) return;
     setSketch(buildCarFirmware(app.config), false);

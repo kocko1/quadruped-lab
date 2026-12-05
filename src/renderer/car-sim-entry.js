@@ -4,12 +4,15 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { loadMujocoInPage } from './mujoco-loader.js';
 import { initCarPhysics, createCar, MOTORS, BATTERIES, COURSES, TOF_SENSORS, FRONT_SENSORS, L5 } from './sandbox3d-mujoco-car.js';
 import { drawPlot, esc } from './bench-plot.js';
+import { compileCarController } from './cpp-sim.js';
+import { mountCarCodeDrawer } from './car-sim-code.js';
 
 const PLOT_SECONDS = 10;
 const KEY_STEER_RATE = 4;     // 1/s: how fast the keyboard steering reaches full lock
 const KEY_THROTTLE_RATE = 3;  // 1/s
 
-export function mountCarSim(hostEl) {
+// appHooks (from the car app, optional): getConfig(), getSketch(), putIntoSketch(code), toast(msg)
+export function mountCarSim(hostEl, appHooks = {}) {
   const cfg = { course: 'arena', motorId: 'brushed370', batteryId: 'lipo2s', drive: '4wd', maxThrottle: 0.6, timeScale: 1, assist: true, frontSensor: 'vl53l5cx' };
   const sel = 'rounded-md bg-lab-inset border border-lab-border px-2 py-1 text-lab-fg';
   const opt = (obj) => Object.entries(obj).map(([id, o]) => `<option value="${id}">${esc(o.label)}</option>`).join('');
@@ -27,6 +30,7 @@ export function mountCarSim(hostEl) {
           <button type="button" data-c="pause" class="ui-btn px-3 py-1.5 text-xs">Pause</button>
           <button type="button" data-c="slow" class="ui-btn px-3 py-1.5 text-xs">Slow motion</button>
           <button type="button" data-c="cam" class="ui-btn px-3 py-1.5 text-xs">Camera: chase</button>
+          <button type="button" data-c="code" class="ui-btn px-3 py-1.5 text-xs text-sky-300" title="Read and edit the firmware's C++ control loop, and run it on the simulated car">MCU Code</button>
           <button type="button" data-c="assist" class="ui-btn px-3 py-1.5 text-xs" title="Throttle ramp, anti-wheelie, steering limit, rollover guard, ramp and crest limits, pitch control in the air, emergency braking">Driver assist: on</button>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
@@ -39,7 +43,7 @@ export function mountCarSim(hostEl) {
             <input data-c="lim" type="range" min="10" max="100" step="5">
           </label>
         </div>
-        <p class="text-[10px] text-lab-muted">MuJoCo physics: a sprung 1.2–1.3 kg car with its mass placed part by part (battery low in the tub, motor at the back), four tyres, a DS3218 steering servo, the motor through an open differential, a car ESC that brakes and only reverses after brake-neutral-reverse, and a LiPo that sags under load. The control loop is the ESP32 firmware's: four VL53L0X sensors (three on the bumper, one high to tell ramps from walls) and an MPU6050. It estimates its own speed, brakes for walls in time, meets ramps square and eases over crests, levels the car in the air, and stops wheelies and rollovers. Course, motor, battery and drive changes restart the run.</p>
+        <p class="text-[10px] text-lab-muted">MuJoCo physics: a sprung 1.2–1.3 kg car with its mass placed part by part (battery low in the tub, motor at the back), four tyres, a DS3218 steering servo, the motor through an open differential, a car ESC that brakes and only reverses after brake-neutral-reverse, and a LiPo that sags under load. The control loop is the ESP32 firmware's (MCU Code shows it, and runs your edits): four VL53L0X sensors (three on the bumper, one high to tell ramps from walls) and an MPU6050. It estimates its own speed, brakes for walls in time, meets ramps square and eases over crests, levels the car in the air, and stops wheelies and rollovers. Course, motor, battery and drive changes restart the run.</p>
       </div>
       <div class="flex flex-col gap-2 min-w-0">
         <div data-c="verdict" class="rounded-xl border border-lab-border bg-lab-inset px-3 py-2 text-xs text-lab-muted">Waiting for physics…</div>
@@ -115,7 +119,7 @@ export function mountCarSim(hostEl) {
   function onKeyDown(e) {
     if (hostEl.offsetParent === null) return;   // the simulator tab is hidden
     const tag = (e.target && e.target.tagName) || '';
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;   // typing in the code editor
     const k = e.key.toLowerCase();
     if (DRIVE_KEYS.has(k)) {
       keys.add(k);
@@ -257,12 +261,33 @@ export function mountCarSim(hostEl) {
   let history = [];
   let run = null;
 
+  // The C++ control loop from the MCU Code drawer, compiled for the car as it is now built
+  const cppEnv = () => ({ useL5: cfg.frontSensor === 'vl53l5cx', tofRangeM: 2, l5RangeM: L5.rangeM });
+  const codeBtn = q('[data-c="code"]');
+  const codeDrawer = mountCarCodeDrawer(viewEl, {
+    flash(source) {
+      const res = compileCarController(source, cppEnv());
+      if (res.ok && car) car.setController(res.create());
+      else if (car) car.setController(null);
+      return res;
+    },
+    check: (source) => compileCarController(source, cppEnv()),
+    useBuiltin() { if (car) car.setController(null); },
+    state: () => (car ? car.getState() : null),
+    serial: () => (car ? car.controllerSerial() : [])
+  }, { ...appHooks, onOpenChange: (open) => codeBtn.classList.toggle('ui-btn-active', open) });
+  codeBtn.addEventListener('click', () => codeDrawer.toggle());
+  codeBtn.classList.toggle('ui-btn-active', codeDrawer.isOpen());
+
   function restart() {
     if (!ready || disposed) return;
     if (car) car.dispose();
     car = null;
+    const source = codeDrawer.activeCode();
+    const compiled = source ? compileCarController(source, cppEnv()) : null;
     try {
-      car = createCar({ course: cfg.course, motorId: cfg.motorId, batteryId: cfg.batteryId, drive: cfg.drive, frontSensor: cfg.frontSensor });
+      car = createCar({ course: cfg.course, motorId: cfg.motorId, batteryId: cfg.batteryId, drive: cfg.drive, frontSensor: cfg.frontSensor, controller: compiled && compiled.ok ? compiled.create() : undefined });
+      codeDrawer.reportBuild(compiled);
     } catch (err) {
       statusEl.textContent = `Could not build the car: ${err && err.message ? err.message : err}`;
       statusEl.classList.add('text-lab-rose');
@@ -500,7 +525,8 @@ export function mountCarSim(hostEl) {
           tofEl.innerHTML = `<div class="text-[10px] uppercase text-lab-muted font-semibold">VL53L0X time-of-flight sensors (the high one tells a ramp from a wall)</div>${st.tof.map(tofRow).join('')}`;
         }
         verdict(st);
-        statusEl.textContent = `${COURSES[cfg.course].label} · t ${st.t.toFixed(1)} s${cfg.timeScale !== 1 ? ' · slow motion' : ''}`;
+        statusEl.textContent = `${COURSES[cfg.course].label} · t ${st.t.toFixed(1)} s${cfg.timeScale !== 1 ? ' · slow motion' : ''}${st.controller === 'cpp' ? ' · your C++ control loop' : ''}`;
+        if (codeDrawer.isOpen()) codeDrawer.update();
       }
       drawPlots();
     } else if (!chase) {
@@ -512,12 +538,14 @@ export function mountCarSim(hostEl) {
   rafId = requestAnimationFrame(frame);
 
   return {
+    refreshCode: () => codeDrawer.refreshFromSetup(),
     dispose() {
       disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       ro.disconnect();
+      codeDrawer.dispose();
       controls.dispose();
       if (car) car.dispose();
       car = null;

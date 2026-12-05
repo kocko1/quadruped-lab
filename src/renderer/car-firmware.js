@@ -75,8 +75,458 @@ export function normalizeCarConfig(cfg = {}) {
   };
 }
 
-export function buildCarFirmware(input) {
+
+export function buildCarControlCode(input) {
   const c = normalizeCarConfig(input);
+  return String.raw`// ===== CONTROL LOOP =====
+// Everything from here to "END OF CONTROL LOOP" is the car's brain. The simulator runs this exact
+// code (Simulator > MCU Code), so you can change it there, try it on the courses, and put it back here.
+// It reads the sensor values above (dist, zones, imuPitch, yawRate, cmdThrottle...) and leaves its
+// answer in outThrottle, outSteer and wantReverse. Keep it plain C: functions, numbers, bools and
+// one-dimensional arrays, so the simulator can run it too.
+
+// ---------- Control loop numbers (defaults are the simulator's) ----------
+const float WHEELBASE_M   = 0.26;
+const float STEER_MAX_RAD = 0.45;    // full lock at the wheels
+const float TOP_SPEED_MS  = ${fl(c.topSpeedKmh / 3.6)};   // first guess at full throttle; learned while driving
+const float CRUISE_MS     = ${fl(c.cruiseMs)};    // autopilot cruise at a 60 % limit
+const float RAMP_MS       = ${fl(c.rampMs)};
+const float DOWNHILL_MS   = 1.2;
+const float A_BRAKE       = ${fl(c.aBrake)};    // m/s² the planner counts on
+const float STOP_M        = 0.28;
+const float LAT_MAX_G     = ${fl(c.latMaxG)};
+const float BLOCK_CENTRE  = ${fl(c.blockCentreM)};
+const float BLOCK_SIDE    = ${fl(c.blockSideM)};
+const float SLOW_FROM     = ${fl(c.slowFromM)};
+const float WALL_REPEL_M  = 0.45;
+const float RAMP_DIFF_M   = 0.12;    // high sensor this much farther than the centre: a ramp
+const float WALL_SAME_M   = 0.08;
+const float WHEELIE_DEG   = 20;
+const float ROLL_GUARD_DEG = 20;
+const float THROTTLE_RISE = 1.6;     // per second
+const float REVERSE_S     = ${fl(c.reverseS)};   // longest reverse leg, includes the ESC double tap
+const float LEG_TURN_DEG  = 28;      // K-turn: each leg turns the car this much (gyro)
+const float LEG_SPEED_MS  = 0.6;     // K-turn: pace, held through the yaw rate at full lock
+const float TURN_DONE_DEG = 25;
+const float MEMORY_S      = 25;      // heading map: how long a reading stays trusted
+const float TURN_S        = ${fl(c.turnS)};
+const float STUCK_S       = ${fl(c.stuckS)};
+const float SIDE_YAW      = 0.52;    // the side VL53L0X look 30° out
+const float L5_TILT_RAD   = -${fl(c.l5TiltDeg)} * 0.0174533f;   // 8x8 mounted tilted down: the middle rows sweep low things too
+const float L5_STEP       = 5.625f * 0.0174533f;
+const float L5_HEIGHT_M   = 0.067;   // lens height above the floor
+const float L5_MAX_HEIGHT_M = 0.3;   // hits higher than this pass over the car
+const float HALF_WIDTH_M  = 0.17;
+const float LOW_SEEN_M    = 2.5;     // speed planning range with the grid
+
+// ---------- What it decides ----------
+float outThrottle = 0, outSteer = 0;   // -1..1, steer positive = left
+bool wantReverse = false;              // ask writeThrottle() for the ESC's brake-neutral-reverse
+
+const int MANUAL = 0;
+const int CRUISE = 1;
+const int REVERSE = 2;
+const int TURN = 3;
+int mode = MANUAL;
+bool rampAhead = false, onRamp = false, downhill = false, airborne = false, crest = false;
+bool wheelie = false, rollGuard = false, braking = false, steerLimited = false, autoBrake = false;
+float apTimer = 0, apSide = 1, stuckTime = 0;
+float vEst = 0, vFull = TOP_SPEED_MS, vc = 0, prevC = -1, tofAge = 0;
+float thrOut = 0, steerOut = 0, airT = 0, landT = 0, climbT = 0, crestT = 0, rampT = 0, lastPitch = 0;
+float brakeT = 0, still = 0, staticT = 0, tofMotion = 1;
+float prevTof[3] = {-1, -1, -1};
+
+// Heading (gyro), a 360° map of free space by heading, and breadcrumbs of the way in
+const int MAP_BINS = 24;
+float yawH = 0, tNow = 0, odo = 0;
+float mapD[MAP_BINS], mapT[MAP_BINS], mapOdo[MAP_BINS];
+bool mapOk[MAP_BINS];
+const int TRAIL_N = 30;
+float trailYaw[TRAIL_N], trailOdo[TRAIL_N];
+int trailLen = 0;
+float target = 0, dir = 1, planYaw = 0, planned = 0, bestErr = 9, legYaw = 0, legT = 0, settleT = 0, lastEscapeT = -99;
+float legThrF = 0.3, legThrR = 0.3;
+int legs = 0, noGain = 0;
+
+float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+float wrapA(float a) { return atan2f(sinf(a), cosf(a)); }
+int binOf(float a) {
+  int k = floorf((wrapA(a) + PI) / (2 * PI) * MAP_BINS);
+  return k < 0 ? 0 : k >= MAP_BINS ? MAP_BINS - 1 : k;
+}
+void remember(float a, float d) {
+  int k = binOf(a);
+  mapD[k] = (mapOk[k] && tNow - mapT[k] < 2) ? fmaxf(mapD[k], d) : d;
+  mapT[k] = tNow; mapOdo[k] = odo; mapOk[k] = true;
+}
+
+// The 8x8 grid: each zone's hit placed in 3D relative to the plane the car stands on. Anything clear
+// of the floor and low enough to hit the car is an obstacle; the nearest per column is its clearance.
+// A ramp: the centre columns' hits climb gently and keep climbing; a wall's stack straight up.
+float colClear[8], colAz[8], colFoot[8];
+bool colLow[8];
+float viewC = 4, viewH = 4, pathC = 4, rampHold = 0, gapAz = 0, gapClear = 0, prevViewC = -1;
+bool viewRamp = false, haveView = false;
+float cHd[16], cH[16];   // hits of the two centre columns: [column * 8 + n]
+int cN[2] = {0, 0};
+void readView() {
+  cN[0] = 0; cN[1] = 0;
+  for (int j = 0; j < 8; j++) {
+    colAz[j] = (3.5f - j) * L5_STEP;
+    colClear[j] = L5_RANGE_M; colLow[j] = false;
+    for (int i = 0; i < 8; i++) {
+      float d = zones[i * 8 + j];
+      if (d >= L5_RANGE_M * 0.98f) continue;
+      float elw = (i - 3.5f) * L5_STEP + L5_TILT_RAD;
+      float height = L5_HEIGHT_M + d * sinf(elw);
+      float hd = d * cosf(elw);
+      if (height < 0.03f + 0.02f * hd || height > L5_MAX_HEIGHT_M) continue;
+      if (j == 3 || j == 4) { int q = j - 3; cHd[q * 8 + cN[q]] = hd; cH[q * 8 + cN[q]] = height; cN[q]++; }
+      if (hd < colClear[j]) { colClear[j] = hd; colLow[j] = height < 0.08f; }
+    }
+    colFoot[j] = colClear[j];
+  }
+  int rampVotes = 0, wallVotes = 0;
+  float foot = L5_RANGE_M;
+  for (int q = 0; q < 2; q++) {
+    int n = cN[q];
+    int o = q * 8;
+    for (int a = 1; a < n; a++) for (int k = a; k > 0 && cHd[o + k] < cHd[o + k - 1]; k--) {   // sort by distance
+      float t = cHd[o + k]; cHd[o + k] = cHd[o + k - 1]; cHd[o + k - 1] = t;
+      t = cH[o + k]; cH[o + k] = cH[o + k - 1]; cH[o + k - 1] = t;
+    }
+    if (n > 0) foot = fminf(foot, cHd[o]);
+    if (n < 2) continue;
+    bool wall = false;
+    for (int k = 1; k < n; k++) if (cHd[o + k] - cHd[o + k - 1] < 0.03f && fabsf(cH[o + k] - cH[o + k - 1]) > 0.04f) wall = true;
+    if (wall) { wallVotes++; continue; }
+    float mx = 0, my = 0, top = 0;
+    for (int k = 0; k < n; k++) { mx += cHd[o + k]; my += cH[o + k]; top = fmaxf(top, cH[o + k]); }
+    mx /= n; my /= n;
+    float sxy = 0, sxx = 0;
+    for (int k = 0; k < n; k++) { sxy += (cHd[o + k] - mx) * (cH[o + k] - my); sxx += (cHd[o + k] - mx) * (cHd[o + k] - mx); }
+    float slope = sxx > 1e-6f ? sxy / sxx : 99;
+    float spread = cHd[o + n - 1] - cHd[o];
+    if (spread > 0.06f && slope > 0.05f && slope < 0.75f && top > 0.07f) rampVotes++;
+  }
+  bool seenRamp = foot < 3.0f && rampVotes >= 1 && wallVotes == 0;
+  viewC = fminf(colClear[3], colClear[4]);
+  pathC = L5_RANGE_M;
+  for (int j = 0; j < 8; j++) {
+    if (seenRamp) colClear[j] = fmaxf(colClear[j], viewC + 1);   // the ramp surface is not an obstacle
+    if (colClear[j] * fabsf(sinf(colAz[j])) < HALF_WIDTH_M) pathC = fminf(pathC, colClear[j] * cosf(colAz[j]));
+  }
+  rampHold = seenRamp ? 0.6f : fmaxf(0, rampHold - 1.0f / 15);
+  viewRamp = seenRamp || rampHold > 0;                      // hold a seen ramp so the brakes do not stutter
+  viewH = viewRamp ? viewC + 1 : viewC;
+  haveView = true;
+}
+// Clearest window of three neighbouring columns (about the car's width); favour straight ahead.
+// Returns its direction and leaves its clearance in gapClear.
+float bestGap() {
+  float bestScore = -99, bestAz = 0;
+  gapClear = 0;
+  for (int w = 0; w <= 5; w++) {
+    float clear = fminf(colClear[w], fminf(colClear[w + 1], colClear[w + 2]));
+    float az = colAz[w + 1];
+    float score = fminf(clear, 2.5f) - 0.6f * fabsf(az) - 0.3f * fabsf(az - gapAz);
+    if (score > bestScore) { bestScore = score; bestAz = az; gapClear = clear; }
+  }
+  gapAz = bestAz;
+  return bestAz;
+}
+
+// Where to go after a block: the most open remembered direction at least 60° away, or the way it came in
+bool escHave = false;
+float escScore = 0, escAng = 0, escDiff = 0;
+void considerEscape(float ang, float d) {
+  float diff = wrapA(ang - yawH);
+  if (fabsf(diff) < 60 * D2R) return;
+  float score = d - 0.15f * fabsf(diff);
+  if (!escHave || score > escScore) { escHave = true; escScore = score; escAng = ang; escDiff = diff; }
+}
+void planEscape(float l, float r) {
+  escHave = false; escScore = 0; escAng = 0; escDiff = 0;
+  for (int k = 0; k < MAP_BINS; k++) {
+    if (!mapOk[k] || tNow - mapT[k] > MEMORY_S) continue;
+    float moved = odo - mapOdo[k];
+    if (moved > 2.5f) continue;                       // a heading-only map: trust it less the farther the car has gone
+    considerEscape((k + 0.5f) * (2 * PI / MAP_BINS) - PI, mapD[k] - 0.6f * moved);
+  }
+  if (trailLen >= 3) {
+    float sx = 0, sz = 0;
+    int from = trailLen > 8 ? trailLen - 8 : 0;
+    for (int i = from; i < trailLen; i++) { sx += cosf(trailYaw[i]); sz += sinf(trailYaw[i]); }
+    considerEscape(wrapA(atan2f(sz, sx) + PI), fminf(1.6f, odo - trailOdo[0]) + 0.2f);
+  }
+  bool recent = tNow - lastEscapeT < 3;
+  if (escHave && escScore > 0.6f) {
+    float roomSide = l >= r ? 1 : -1;
+    if (!recent) dir = fabsf(escDiff) > 150 * D2R ? roomSide : (escDiff >= 0 ? 1 : -1);
+    target = ((escDiff >= 0 ? 1 : -1) == dir) ? escAng : wrapA(yawH + dir * fabsf(escDiff));
+  } else {
+    if (!recent) dir = l >= r ? 1 : -1;
+    target = wrapA(yawH + dir * 120 * D2R);
+  }
+}
+
+// The autopilot's answer for this step: leaves it in apThr and apSt
+float apThr = 0, apSt = 0;
+void autopilotStep(float l, float c, float r, float wallC, bool surface, float roll, float dt, bool view) {
+  if (mode == MANUAL) mode = CRUISE;
+  // K-turn: reverse with opposite lock, then forward with full lock, one turning side for the whole
+  // manoeuvre, until the front is clear and it has turned most of the way. At full lock the car
+  // turns on a fixed radius, so the gyro's yaw rate gives its true speed: legs are measured and paced with it.
+  if (mode == REVERSE || mode == TURN) {
+    float err = wrapA(target - yawH);
+    float turnedSoFar = fabsf(wrapA(yawH - planYaw));
+    bool frontClear = wallC > 0.5f && l > 0.18f && r > 0.18f;
+    bool enough = fabsf(err) < 45 * D2R || turnedSoFar > 0.6f * planned;
+    float radius = WHEELBASE_M / tanf(STEER_MAX_RAD);
+    float yawRateAbs = fabsf(yawRate);
+    float vLock = yawRateAbs * radius;
+    float legTurned = fabsf(wrapA(yawH - legYaw));
+    float wantRate = LEG_SPEED_MS / radius;
+    apTimer -= dt;
+    legT += dt;
+    if (mode == REVERSE) {
+      if (legT > 0.5f) vEst = 0.5f * vEst - 0.5f * vLock;
+      stuckTime = (legT > 0.6f && yawRateAbs < 0.06f) ? stuckTime + dt : 0;
+      bool climbing = fabsf(lastPitch) > 5 * D2R || fabsf(roll) > 8 * D2R;   // blind reverse: tilting means climbing something
+      if (legTurned > LEG_TURN_DEG * D2R || apTimer <= 0 || stuckTime > 0.35f || climbing || (enough && frontClear)) {
+        mode = TURN; legYaw = yawH; legT = 0; stuckTime = 0; apTimer = 2.0f; legs++;
+        settleT = 0.3f;                                   // let the servo swing to the other lock first
+        if (fabsf(err) < bestErr - 0.25f) { bestErr = fabsf(err); noGain = 0; } else noGain++;
+        if (noGain >= 6) { dir = -dir; planYaw = yawH; planned = PI; target = wrapA(yawH + dir * PI); bestErr = 9; noGain = 0; }
+        apThr = 0; apSt = dir;
+        return;
+      }
+      if (legT > 0.5f) legThrR = clampf(legThrR + 0.6f * dt * (wantRate - yawRateAbs), 0.08f, 0.7f);
+      if (yawRateAbs > wantRate * 1.6f) legThrR = fmaxf(0.08f, legThrR * 0.9f);
+      apThr = -legThrR; apSt = -dir;
+      return;
+    }
+    if (frontClear && enough) {
+      mode = CRUISE; lastEscapeT = tNow; trailLen = 0;
+      apThr = 0.3f; apSt = 0;
+      return;
+    }
+    if (fabsf(err) < TURN_DONE_DEG * D2R && !frontClear) target = wrapA(target + dir * 30 * D2R);   // there but blocked: keep turning
+    if (settleT > 0) {
+      settleT -= dt; legYaw = yawH; legT = 0;
+      apThr = 0; apSt = dir;
+      return;
+    }
+    if (legT > 0.3f) {
+      vEst = 0.5f * vEst + 0.5f * vLock;
+      if (yawRateAbs > 0.3f && legThrF > 0.1f) vFull = clampf(vFull + 0.05f * (vLock / legThrF - vFull), 1, 16);
+      legThrF = clampf(legThrF + 0.6f * dt * (wantRate - yawRateAbs), 0.08f, 0.7f);
+      if (yawRateAbs > wantRate * 1.6f) legThrF = fmaxf(0.08f, legThrF * 0.9f);
+    }
+    bool frontBlocked = wallC < 0.2f || (dir > 0 ? l : r) < 0.1f;
+    stuckTime = (legT > 0.5f && yawRateAbs < 0.06f) ? stuckTime + dt : 0;
+    if (frontBlocked || legTurned > LEG_TURN_DEG * D2R * 1.3f || apTimer <= 0 || stuckTime > 0.4f) {
+      mode = REVERSE; legYaw = yawH; legT = 0; stuckTime = 0; apTimer = REVERSE_S;
+      apThr = -0.4f; apSt = -dir;
+      return;
+    }
+    apThr = legThrF; apSt = dir;
+    return;
+  }
+  bool blocked = (!surface && wallC < BLOCK_CENTRE) || l < BLOCK_SIDE || r < BLOCK_SIDE;
+  stuckTime = (thrOut > 0.1f && (vEst < 0.08f || staticT > 0) && !onRamp) ? stuckTime + dt : 0;
+  // Never start a K-turn on a ramp, over a crest or going down: full lock there rolls the car off the edge
+  bool tilted = onRamp || downhill || crest || fabsf(lastPitch) > 5 * D2R;
+  if ((blocked || stuckTime > STUCK_S) && !tilted) {
+    planEscape(l, r);
+    float legGuess = clampf(LEG_SPEED_MS / vFull, 0.1f, 0.5f);
+    legThrF = fminf(legThrF, legGuess * 1.5f);
+    legThrR = fminf(legThrR, legGuess * 1.5f);
+    legYaw = yawH; legT = 0; planYaw = yawH;
+    planned = fabsf(wrapA(target - yawH)); bestErr = planned; noGain = 0;
+    mode = REVERSE; apTimer = REVERSE_S; stuckTime = 0; legs = 0;
+    apThr = -0.6f; apSt = -dir;
+    return;
+  }
+  float s = 0;
+  if (onRamp || downhill) {
+    s = clampf(3 * roll, -0.4f, 0.4f);                       // steer away from the side that drops
+  } else if (surface) {
+    s = clampf(0.6f * ((r - l) / TOF_RANGE_M), -0.3f, 0.3f);  // meet the ramp square
+  } else if (view) {
+    float az = bestGap();                                     // aim for the clearest car-wide gap
+    float lookM = clampf(gapClear, 0.4f, 1.5f);
+    s = atan2f(2 * WHEELBASE_M * sinf(az), lookM) / STEER_MAX_RAD + 0.6f * ((l - r) / TOF_RANGE_M);
+    if (gapClear < SLOW_FROM && fabsf(az) < 0.05f) s += (l >= r ? 1 : -1) * clampf((SLOW_FROM - gapClear) / 0.8f, 0, 1);
+  } else {
+    float open = (l - r) / TOF_RANGE_M;
+    float urgency = clampf((SLOW_FROM - wallC) / 0.8f, 0, 1);
+    s = 1.6f * open + (urgency > 0 ? (l >= r ? 1 : -1) * urgency * 1.2f : 0);
+  }
+  if (!onRamp && !downhill && !surface) {
+    if (l < WALL_REPEL_M) s -= ((WALL_REPEL_M - l) / WALL_REPEL_M) * 0.9f;
+    if (r < WALL_REPEL_M) s += ((WALL_REPEL_M - r) / WALL_REPEL_M) * 0.9f;
+  }
+  apSt = clampf(s, -1, 1);
+  float sideAhead = fminf(l, r) * cosf(SIDE_YAW);
+  float farM = view ? LOW_SEEN_M : TOF_RANGE_M;
+  float ahead = (view && !surface) ? fminf(pathC, farM) : wallC;
+  float dAhead = fminf(ahead, sideAhead < 0.6f ? sideAhead + 0.1f : farM);
+  float vStopCap = sqrtf(2 * A_BRAKE * fmaxf(0, farM * 0.95f - STOP_M));
+  float vT = fminf(CRUISE_MS * (maxThrottle / 0.6f), vStopCap);
+  vT = fminf(vT, sqrtf(2 * A_BRAKE * fmaxf(0, dAhead - STOP_M)) + 0.25f);
+  if (rampAhead || onRamp) vT = fminf(vT, RAMP_MS);
+  if (downhill) vT = fminf(vT, DOWNHILL_MS);
+  if (crest) vT = fminf(vT, 1.0f);
+  if (l < 0.5f && r < 0.5f) vT = fminf(vT, 1.2f);            // narrow: slow down between walls
+  float turnMs = sqrtf((LAT_MAX_G * G * WHEELBASE_M) / fmaxf(0.05f, tanf(fabsf(apSt) * STEER_MAX_RAD)));
+  vT = fmaxf(0.5f, fminf(vT, turnMs));
+  float thr = vT / vFull + 0.6f * (vT - vEst);
+  if (vEst > vT + 0.25f) thr = -clampf(0.35f + 0.5f * (vEst - vT), 0, 1);   // ESC brake
+  apThr = clampf(thr, -1, maxThrottle);
+}
+
+// One control step (50 times a second): reads the sensors, decides, leaves outThrottle / outSteer / wantReverse
+void controlStep(float dt) {
+  float l = dist[0], c = dist[1], r = dist[2], h = dist[3];
+  float pitch = imuPitch, roll = imuRoll;
+  float fMag = sqrtf(fFwd * fFwd + fUp * fUp + fRight * fRight);
+  rampAhead = false; onRamp = false; downhill = false; airborne = false; crest = false;
+  wheelie = false; rollGuard = false; braking = false; steerLimited = false; autoBrake = false;
+  bool useImu = imuOk;
+
+  airT = (useImu && fMag < 0.35f * G) ? airT + dt : 0;
+  airborne = airT > 0.04f;
+  landT = airborne ? 0.25f : fmaxf(0, landT - dt);
+  onRamp = useImu && pitch > 6 * D2R;
+  downhill = useImu && pitch < -6 * D2R;
+  climbT = pitch > 8 * D2R ? 0.5f : fmaxf(0, climbT - dt);
+  if (climbT > 0 && pitch < 4 * D2R && pitch < lastPitch) crestT = 0.7f;
+  crestT = fmaxf(0, crestT - dt);
+  crest = crestT > 0;
+  float pitchRate = (pitch - lastPitch) / fmaxf(dt, 1e-3f);
+  lastPitch = pitch;
+
+  bool viewFresh = false;
+  if (USE_L5 && l5Ok && zonesFresh) { readView(); viewFresh = true; zonesFresh = false; }
+  bool view = USE_L5 && haveView;
+  if (view) { c = fminf(viewC, TOF_RANGE_M); h = fminf(viewH, TOF_RANGE_M); }
+
+  float range = TOF_RANGE_M * 0.95f;
+  bool rampSig = view ? viewRamp : (tofOk[3] && c < 1.5f && h > c + RAMP_DIFF_M);
+  rampT = rampSig ? fminf(0.6f, rampT + dt) : fmaxf(0, rampT - dt);
+  rampAhead = rampT > 0.08f;
+  bool surface = rampAhead || onRamp || downhill;
+  float wallC = (fabsf(h - c) < WALL_SAME_M || h < c) ? c : (surface ? TOF_RANGE_M : c);
+  if (view && !surface) wallC = fminf(wallC, pathC);
+  tNow += dt;
+  yawH = wrapA(yawH + yawRate * dt);
+  odo += fabsf(vEst) * dt;
+  if (view && viewFresh && !surface) for (int j = 0; j < 8; j++) remember(yawH + colAz[j], fminf(colClear[j], TOF_RANGE_M));
+  if (tofFresh && !surface) { remember(yawH + SIDE_YAW, l); if (!view) remember(yawH, c); remember(yawH - SIDE_YAW, r); }
+  if (vEst > 0.15f && mode != TURN && (trailLen == 0 || odo - trailOdo[trailLen - 1] > 0.1f)) {
+    if (trailLen == TRAIL_N) { for (int i = 1; i < TRAIL_N; i++) { trailYaw[i - 1] = trailYaw[i]; trailOdo[i - 1] = trailOdo[i]; } trailLen--; }
+    trailYaw[trailLen] = yawH; trailOdo[trailLen] = odo; trailLen++;
+  }
+  if (tofFresh) {
+    if (c < range && prevC >= 0 && prevC < range) vc = 0.6f * vc + 0.4f * clampf((prevC - c) / fmaxf(tofAge, 1e-3f), -6, 12);
+    else vc *= 0.5f;
+    prevC = c;
+    tofAge = 0;
+    if (prevTof[0] >= 0) {
+      float m = 0;
+      for (int i = 0; i < 3; i++) if (dist[i] < range && prevTof[i] < range) m += fabsf(dist[i] - prevTof[i]);
+      tofMotion = 0.7f * tofMotion + 0.3f * m;
+    }
+    for (int i = 0; i < 3; i++) prevTof[i] = dist[i];
+    tofFresh = false;
+  }
+  // With the grid, "nothing moving" also needs something ahead (up to 4 m) not getting closer:
+  // driving down a corridor, the side walls alone never change distance
+  float cFar = view ? viewC : c;
+  float farRange = view ? L5_RANGE_M * 0.97f : range;
+  if (view && viewFresh) {
+    if (prevViewC >= 0 && cFar < farRange && prevViewC < farRange) tofMotion = 0.7f * tofMotion + 0.3f * fabsf(cFar - prevViewC);
+    prevViewC = cFar;
+  }
+  int inView = 0;
+  if (l < range) inView++;
+  if (cFar < farRange) inView++;
+  if (r < range) inView++;
+  bool sceneStatic = inView >= 2 && (!view || cFar < farRange) && tofMotion < (view ? 0.02f : 0.012f) && fabsf(yawRate) < 0.1f;
+  staticT = sceneStatic ? staticT + dt : 0;
+  if (staticT > 0.3f) vEst *= 0.8f;
+  tofAge += dt;
+
+  // Speed estimate: IMU, ToF closing speed, motor model
+  if (useImu && !airborne) vEst += (fFwd - G * sinf(pitch)) * dt;
+  bool closingValid = c < range && fabsf(steerOut) < 0.5f && !surface;
+  if (closingValid) vEst += (vc > vEst ? 0.3f : 0.1f) * (vc - vEst);
+  still = (closingValid && fabsf(vc) < 0.05f && fabsf(yawRate) < 0.15f) ? still + dt : 0;
+  if (still > 0.3f) vEst *= 0.8f;
+  if (thrOut > 0.05f && !airborne) vEst += 0.02f * (thrOut * vFull - vEst);
+  if (fabsf(thrOut) < 0.03f && fabsf(yawRate) < 0.1f && fabsf(fMag - G) < 0.6f) vEst *= 0.95f;
+  vEst = clampf(vEst, -4, 20);
+  if (closingValid && fabsf(steerOut) < 0.15f && thrOut > 0.3f && vc > 0.5f && c > 0.5f && fabsf(fFwd) < 1.5f)
+    vFull = clampf(vFull + 0.05f * (vc / thrOut - vFull), 1, 16);
+
+  float thr = 0, st = 0;
+  bool reverse = false;
+  if (autopilot) {
+    autopilotStep(l, c, r, wallC, surface, roll, dt, view);
+    thr = apThr; st = apSt;
+    reverse = mode == REVERSE;
+  } else {
+    mode = MANUAL;
+    thr = cmdThrottle * maxThrottle;
+    st = cmdSteer;
+    reverse = thr < 0;
+    if (cmdBrake) { thr = -0.8f; reverse = false; }
+    if (assist && (onRamp || rampAhead) && vEst > RAMP_MS * 1.6f) thr = fminf(thr, 0.25f);
+    if (assist && downhill) thr = fminf(thr, 0.3f);
+    if (assist && !cmdBrake && thr > -0.05f && wallC < range && vEst > 0.6f) {   // emergency braking
+      float need = (vEst * vEst) / (2 * fmaxf(0.05f, wallC - STOP_M * 0.6f));
+      if (need > A_BRAKE * 1.3f) { autoBrake = true; thr = -1; reverse = false; }
+    }
+  }
+
+  if (assist || autopilot) {
+    float v = fmaxf(0.3f, fabsf(vEst));
+    float sMax = clampf(atanf((LAT_MAX_G * G * WHEELBASE_M) / (v * v)) / STEER_MAX_RAD, 0.25f, 1);
+    if (fabsf(st) > sMax) { st = clampf(st, -sMax, sMax); steerLimited = true; }
+    if (useImu && (fabsf(roll) > ROLL_GUARD_DEG * D2R || fabsf(fRight) > 0.85f * G)) {
+      rollGuard = true; st *= 0.3f; thr = fminf(thr, 0.15f);
+    }
+    if (useImu && (pitch > WHEELIE_DEG * D2R || (pitch > 8 * D2R && pitchRate > 1.0f && !rampAhead))) {
+      wheelie = true; thr = fminf(thr, 0);
+    }
+    if (crest) thr = fminf(thr, 0.15f);
+    if (useImu && fabsf(roll) > 10 * D2R && thr < 0 && !reverse) thr = 0.1f;
+    if (airborne) {                          // throttle lifts the nose, brake drops it
+      thr = pitch < -6 * D2R ? 0.5f : pitch > 6 * D2R ? -0.6f : 0;
+      st = 0;
+    } else if (landT > 0) {
+      st *= 0.3f;
+    }
+    if (thr > thrOut && thr > 0 && !airborne) thr = fminf(thr, fmaxf(0, thrOut) + THROTTLE_RISE * dt);
+  }
+  brakeT = (thr < -0.02f && !reverse) ? brakeT + dt : 0;
+  if (brakeT > 1.0f) { thr = 0; vEst *= 0.5f; }
+  braking = thr < -0.02f && !reverse;
+  thrOut = thr;
+  steerOut = st;
+  wantReverse = reverse;
+  outThrottle = clampf(thr, -1, 1);
+  outSteer = clampf(st, -1, 1);
+}
+// ===== END OF CONTROL LOOP =====
+`;
+}
+
+// The whole sketch. Pass controlCode to use your own CONTROL LOOP section (the simulator's Code panel).
+export function buildCarFirmware(input, controlCode) {
+  const c = normalizeCarConfig(input);
+  const control = controlCode ? String(controlCode).trim() : buildCarControlCode(c).trim();
   return String.raw`// RC car firmware for an ESP32 DevKit (WROOM-32)
 // ESC + steering servo, a VL53L5CX 8x8 depth sensor (or the older four VL53L0X line sensors),
 // two side VL53L0X, an MPU6050 IMU, a Wi-Fi drive page,
@@ -115,15 +565,8 @@ const int PIN_LED = 2;
 const uint8_t MPU = 0x68;                        // MPU6050 on the same I2C bus
 const bool USE_L5 = ${c.frontSensor === 'vl53l5cx'};   // VL53L5CX 8x8 in the middle of the bumper
 const uint8_t L5_ADDR = 0x44;                    // moved off 0x29 at boot so the VL53L0Xs can start
-const float L5_TILT_RAD = -${fl(c.l5TiltDeg)} * 0.0174533f;   // mounted tilted down: the middle rows sweep low things too
 const bool L5_FLIP_COLS = ${c.l5FlipCols};      // the lens flips the image: check with a hand on the left
 const bool L5_FLIP_ROWS = ${c.l5FlipRows};      // and a hand held high
-const float L5_RANGE_M = 4.0;
-const float L5_STEP = 5.625f * 0.0174533f;
-const float L5_HEIGHT_M = 0.067;                 // lens height above the floor
-const float L5_MAX_HEIGHT_M = 0.3;               // hits higher than this pass over the car
-const float HALF_WIDTH_M = 0.17;
-const float LOW_SEEN_M = 2.5;                    // speed planning range with the grid
 
 // ---------- Your car (tune these in the app's Setup) ----------
 int         STEER_CENTER_US = ${c.steerCenterUs};   // trim: change in 10 us steps until it runs straight
@@ -143,49 +586,33 @@ const uint32_t FAILSAFE_MS  = ${c.failsafeMs};
 const char* AP_SSID = "${c.apSsid}";
 const char* AP_KEY  = "${c.apKey}";
 
-// ---------- Control loop numbers (defaults are the simulator's) ----------
+// ---------- Sensor readings and commands (the control loop below reads these) ----------
 const float G = 9.81f;
 const float D2R = 0.0174533f;
-const float TOF_RANGE_M   = 2.0;
-const float WHEELBASE_M   = 0.26;
-const float STEER_MAX_RAD = 0.45;    // full lock at the wheels
-const float TOP_SPEED_MS  = ${fl(c.topSpeedKmh / 3.6)};   // first guess at full throttle; learned while driving
-const float CRUISE_MS     = ${fl(c.cruiseMs)};    // autopilot cruise at a 60 % limit
-const float RAMP_MS       = ${fl(c.rampMs)};
-const float DOWNHILL_MS   = 1.2;
-const float A_BRAKE       = ${fl(c.aBrake)};    // m/s² the planner counts on
-const float STOP_M        = 0.28;
-const float LAT_MAX_G     = ${fl(c.latMaxG)};
-const float BLOCK_CENTRE  = ${fl(c.blockCentreM)};
-const float BLOCK_SIDE    = ${fl(c.blockSideM)};
-const float SLOW_FROM     = ${fl(c.slowFromM)};
-const float WALL_REPEL_M  = 0.45;
-const float RAMP_DIFF_M   = 0.12;    // high sensor this much farther than the centre: a ramp
-const float WALL_SAME_M   = 0.08;
-const float WHEELIE_DEG   = 20;
-const float ROLL_GUARD_DEG = 20;
-const float THROTTLE_RISE = 1.6;     // per second
-const float REVERSE_S     = ${fl(c.reverseS)};   // longest reverse leg, includes the ESC double tap
-const float LEG_TURN_DEG  = 28;      // K-turn: each leg turns the car this much (gyro)
-const float LEG_SPEED_MS  = 0.6;     // K-turn: pace, held through the yaw rate at full lock
-const float TURN_DONE_DEG = 25;
-const float MEMORY_S      = 25;      // heading map: how long a reading stays trusted
-const float TURN_S        = ${fl(c.turnS)};
-const float STUCK_S       = ${fl(c.stuckS)};
-
-Servo esc, steer;
-Adafruit_VL53L0X tof[4];
+const float TOF_RANGE_M = 2.0;                   // VL53L0X: farther than this reads as clear
+const float L5_RANGE_M = 4.0;
 bool tofOk[4] = {false, false, false, false};
-float dist[4] = {TOF_RANGE_M, TOF_RANGE_M, TOF_RANGE_M, TOF_RANGE_M};
+float dist[4] = {TOF_RANGE_M, TOF_RANGE_M, TOF_RANGE_M, TOF_RANGE_M};   // left, centre, right, high (m)
 bool tofFresh = false;
-WebServer server(80);
-
+bool l5Ok = false, zonesFresh = false;
+float zones[64];                                  // metres, row 0 = bottom, col 0 = left
+bool imuOk = false;
+float imuPitch = 0, imuRoll = 0;           // rad: nose up +, right side down +
+float fFwd = 0, fUp = G, fRight = 0;       // specific force (m/s²)
+float yawRate = 0;                         // rad/s, left +
 float cmdThrottle = 0, cmdSteer = 0;   // from the phone or USB, -1..1
 bool cmdBrake = false;
 uint32_t lastCmdMs = 0;
 bool autopilot = false;
 bool lowBattery = false;
 float vbat = 0;
+
+${control}
+
+// ---------- Hardware ----------
+Servo esc, steer;
+Adafruit_VL53L0X tof[4];
+WebServer server(80);
 
 // ---------- Outputs ----------
 void writeSteer(float s) {
@@ -253,8 +680,6 @@ void readTof() {
 // ---------- VL53L5CX 8x8 ----------
 SparkFun_VL53L5CX l5;
 VL53L5CX_ResultsData l5Data;
-bool l5Ok = false, zonesFresh = false;
-float zones[64];                                  // metres, row 0 = bottom, col 0 = left
 void setupL5() {
   if (!USE_L5) return;
   Serial.println("VL53L5CX: loading its firmware (a few seconds)...");
@@ -283,11 +708,7 @@ void readL5() {
 
 // ---------- MPU6050 (raw registers) ----------
 // Chip X forward, Y left, Z up. 44 Hz low-pass in the chip, +-4 g, +-500 deg/s.
-bool imuOk = false;
 float gyroBias[3] = {0, 0, 0};
-float imuPitch = 0, imuRoll = 0;           // rad: nose up +, right side down +
-float fFwd = 0, fUp = G, fRight = 0;       // specific force (m/s²)
-float yawRate = 0;                         // rad/s, left +
 
 void mpuWrite(uint8_t reg, uint8_t val) {
   Wire.beginTransmission(MPU); Wire.write(reg); Wire.write(val); Wire.endTransmission();
@@ -342,395 +763,16 @@ void readBattery() {
   }
 }
 
-// ---------- Control loop (same rules as the simulator's car-autopilot.js) ----------
-enum Mode { MANUAL, CRUISE, REVERSE, TURN };
-Mode mode = MANUAL;
-struct Flags { bool rampAhead, onRamp, downhill, airborne, crest, wheelie, rollGuard, braking, steerLimited, autoBrake; } flags;
-float apTimer = 0, apSide = 1, stuckTime = 0;
-float vEst = 0, vFull = TOP_SPEED_MS, vc = 0, prevC = -1, tofAge = 0;
-float thrOut = 0, steerOut = 0, airT = 0, landT = 0, climbT = 0, crestT = 0, rampT = 0, lastPitch = 0;
-float brakeT = 0, still = 0, staticT = 0, tofMotion = 1;
-float prevTof[3] = {-1, -1, -1};
-bool wantReverse = false;
-
-// Heading (gyro), a 360° map of free space by heading, and breadcrumbs of the way in
-const int MAP_BINS = 24;
-float yawH = 0, tNow = 0, odo = 0;
-float mapD[MAP_BINS], mapT[MAP_BINS], mapOdo[MAP_BINS];
-bool mapOk[MAP_BINS];
-const int TRAIL_N = 30;
-float trailYaw[TRAIL_N], trailOdo[TRAIL_N];
-int trailLen = 0;
-float target = 0, dir = 1, planYaw = 0, planned = 0, bestErr = 9, legYaw = 0, legT = 0, settleT = 0, lastEscapeT = -99;
-float legThrF = 0.3, legThrR = 0.3;
-int legs = 0, noGain = 0;
-
-float wrapA(float a) { return atan2f(sinf(a), cosf(a)); }
-int binOf(float a) { int k = (int)floorf((wrapA(a) + PI) / (2 * PI) * MAP_BINS); return k < 0 ? 0 : k >= MAP_BINS ? MAP_BINS - 1 : k; }
-void remember(float a, float d) {
-  int k = binOf(a);
-  mapD[k] = (mapOk[k] && tNow - mapT[k] < 2) ? fmaxf(mapD[k], d) : d;
-  mapT[k] = tNow; mapOdo[k] = odo; mapOk[k] = true;
-}
-
-// The 8x8 grid: each zone's hit placed in 3D relative to the plane the car stands on. Anything clear
-// of the floor and low enough to hit the car is an obstacle; the nearest per column is its clearance.
-// A ramp: the centre columns' hits climb gently and keep climbing; a wall's stack straight up.
-float colClear[8], colAz[8], colFoot[8];
-bool colLow[8];
-float viewC = 4, viewH = 4, pathC = 4, rampHold = 0, gapAz = 0, prevViewC = -1;
-bool viewRamp = false, haveView = false;
-void readView() {
-  float cHd[2][8], cH[2][8];
-  int cN[2] = {0, 0};
-  for (int j = 0; j < 8; j++) {
-    colAz[j] = (3.5f - j) * L5_STEP;
-    colClear[j] = L5_RANGE_M; colLow[j] = false;
-    for (int i = 0; i < 8; i++) {
-      float d = zones[i * 8 + j];
-      if (d >= L5_RANGE_M * 0.98f) continue;
-      float elw = (i - 3.5f) * L5_STEP + L5_TILT_RAD;
-      float height = L5_HEIGHT_M + d * sinf(elw);
-      float hd = d * cosf(elw);
-      if (height < 0.03f + 0.02f * hd || height > L5_MAX_HEIGHT_M) continue;
-      if (j == 3 || j == 4) { int q = j - 3; cHd[q][cN[q]] = hd; cH[q][cN[q]] = height; cN[q]++; }
-      if (hd < colClear[j]) { colClear[j] = hd; colLow[j] = height < 0.08f; }
-    }
-    colFoot[j] = colClear[j];
-  }
-  int rampVotes = 0, wallVotes = 0;
-  float foot = L5_RANGE_M;
-  for (int q = 0; q < 2; q++) {
-    int n = cN[q];
-    for (int a = 1; a < n; a++) for (int k = a; k > 0 && cHd[q][k] < cHd[q][k - 1]; k--) {   // sort by distance
-      float t = cHd[q][k]; cHd[q][k] = cHd[q][k - 1]; cHd[q][k - 1] = t;
-      t = cH[q][k]; cH[q][k] = cH[q][k - 1]; cH[q][k - 1] = t;
-    }
-    if (n) foot = fminf(foot, cHd[q][0]);
-    if (n < 2) continue;
-    bool wall = false;
-    for (int k = 1; k < n; k++) if (cHd[q][k] - cHd[q][k - 1] < 0.03f && fabsf(cH[q][k] - cH[q][k - 1]) > 0.04f) wall = true;
-    if (wall) { wallVotes++; continue; }
-    float mx = 0, my = 0, top = 0;
-    for (int k = 0; k < n; k++) { mx += cHd[q][k]; my += cH[q][k]; top = fmaxf(top, cH[q][k]); }
-    mx /= n; my /= n;
-    float sxy = 0, sxx = 0;
-    for (int k = 0; k < n; k++) { sxy += (cHd[q][k] - mx) * (cH[q][k] - my); sxx += (cHd[q][k] - mx) * (cHd[q][k] - mx); }
-    float slope = sxx > 1e-6f ? sxy / sxx : 99;
-    float spread = cHd[q][n - 1] - cHd[q][0];
-    if (spread > 0.06f && slope > 0.05f && slope < 0.75f && top > 0.07f) rampVotes++;
-  }
-  viewRamp = foot < 3.0f && rampVotes >= 1 && wallVotes == 0;
-  rampHold = viewRamp ? 0.6f : fmaxf(0, rampHold - 1.0f / 15);
-  if (!viewRamp && rampHold > 0) viewRamp = true;           // hold a seen ramp so the brakes do not stutter
-  viewC = fminf(colClear[3], colClear[4]);
-  pathC = L5_RANGE_M;
-  for (int j = 0; j < 8; j++) {
-    if (viewRamp) colClear[j] = fmaxf(colClear[j], viewC + 1);
-    if (colClear[j] * fabsf(sinf(colAz[j])) < HALF_WIDTH_M) pathC = fminf(pathC, colClear[j] * cosf(colAz[j]));
-  }
-  viewH = viewRamp ? viewC + 1 : viewC;
-  haveView = true;
-}
-// Clearest window of three neighbouring columns (about the car's width); favour straight ahead
-float bestGap(float& gapClear) {
-  float bestScore = -99, bestAz = 0;
-  gapClear = 0;
-  for (int w = 0; w <= 5; w++) {
-    float clear = fminf(colClear[w], fminf(colClear[w + 1], colClear[w + 2]));
-    float az = colAz[w + 1];
-    float score = fminf(clear, 2.5f) - 0.6f * fabsf(az) - 0.3f * fabsf(az - gapAz);
-    if (score > bestScore) { bestScore = score; bestAz = az; gapClear = clear; }
-  }
-  gapAz = bestAz;
-  return bestAz;
-}
-
-// Where to go after a block: the most open remembered direction at least 60° away, or the way it came in
-void planEscape(float l, float r) {
-  bool have = false;
-  float bestScore = 0, bestAng = 0, bestDiff = 0;
-  auto consider = [&](float ang, float d) {
-    float diff = wrapA(ang - yawH);
-    if (fabsf(diff) < 60 * D2R) return;
-    float score = d - 0.15f * fabsf(diff);
-    if (!have || score > bestScore) { have = true; bestScore = score; bestAng = ang; bestDiff = diff; }
-  };
-  for (int k = 0; k < MAP_BINS; k++) {
-    if (!mapOk[k] || tNow - mapT[k] > MEMORY_S) continue;
-    float moved = odo - mapOdo[k];
-    if (moved > 2.5f) continue;                       // a heading-only map: trust it less the farther the car has gone
-    consider((k + 0.5f) * (2 * PI / MAP_BINS) - PI, mapD[k] - 0.6f * moved);
-  }
-  if (trailLen >= 3) {
-    float sx = 0, sz = 0;
-    int from = trailLen > 8 ? trailLen - 8 : 0;
-    for (int i = from; i < trailLen; i++) { sx += cosf(trailYaw[i]); sz += sinf(trailYaw[i]); }
-    consider(wrapA(atan2f(sz, sx) + PI), fminf(1.6f, odo - trailOdo[0]) + 0.2f);
-  }
-  bool recent = tNow - lastEscapeT < 3;
-  if (have && bestScore > 0.6f) {
-    float roomSide = l >= r ? 1 : -1;
-    if (!recent) dir = fabsf(bestDiff) > 150 * D2R ? roomSide : (bestDiff >= 0 ? 1 : -1);
-    target = ((bestDiff >= 0 ? 1 : -1) == dir) ? bestAng : wrapA(yawH + dir * fabsf(bestDiff));
-  } else {
-    if (!recent) dir = l >= r ? 1 : -1;
-    target = wrapA(yawH + dir * 120 * D2R);
-  }
-}
-
-float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
-
-void autopilotStep(float l, float c, float r, float wallC, bool surface, float roll, float dt, float& thr, float& st, bool view) {
-  if (mode == MANUAL) mode = CRUISE;
-  // K-turn: reverse with opposite lock, then forward with full lock, one turning side for the whole
-  // manoeuvre, until the front is clear and it has turned most of the way. At full lock the car
-  // turns on a fixed radius, so the gyro's yaw rate gives its true speed: legs are measured and paced with it.
-  if (mode == REVERSE || mode == TURN) {
-    float err = wrapA(target - yawH);
-    float turnedSoFar = fabsf(wrapA(yawH - planYaw));
-    bool frontClear = wallC > 0.5f && l > 0.18f && r > 0.18f;
-    bool enough = fabsf(err) < 45 * D2R || turnedSoFar > 0.6f * planned;
-    float radius = WHEELBASE_M / tanf(STEER_MAX_RAD);
-    float yawRateAbs = fabsf(yawRate);
-    float vLock = yawRateAbs * radius;
-    float legTurned = fabsf(wrapA(yawH - legYaw));
-    float wantRate = LEG_SPEED_MS / radius;
-    apTimer -= dt;
-    legT += dt;
-    if (mode == REVERSE) {
-      if (legT > 0.5f) vEst = 0.5f * vEst - 0.5f * vLock;
-      stuckTime = (legT > 0.6f && yawRateAbs < 0.06f) ? stuckTime + dt : 0;
-      bool climbing = fabsf(lastPitch) > 5 * D2R || fabsf(roll) > 8 * D2R;   // blind reverse: tilting means climbing something
-      if (legTurned > LEG_TURN_DEG * D2R || apTimer <= 0 || stuckTime > 0.35f || climbing || (enough && frontClear)) {
-        mode = TURN; legYaw = yawH; legT = 0; stuckTime = 0; apTimer = 2.0f; legs++;
-        settleT = 0.3f;                                   // let the servo swing to the other lock first
-        if (fabsf(err) < bestErr - 0.25f) { bestErr = fabsf(err); noGain = 0; } else noGain++;
-        if (noGain >= 6) { dir = -dir; planYaw = yawH; planned = PI; target = wrapA(yawH + dir * PI); bestErr = 9; noGain = 0; }
-        thr = 0; st = dir;
-        return;
-      }
-      if (legT > 0.5f) legThrR = clampf(legThrR + 0.6f * dt * (wantRate - yawRateAbs), 0.08f, 0.7f);
-      if (yawRateAbs > wantRate * 1.6f) legThrR = fmaxf(0.08f, legThrR * 0.9f);
-      thr = -legThrR; st = -dir;
-      return;
-    }
-    if (frontClear && enough) {
-      mode = CRUISE; lastEscapeT = tNow; trailLen = 0;
-      thr = 0.3f; st = 0;
-      return;
-    }
-    if (fabsf(err) < TURN_DONE_DEG * D2R && !frontClear) target = wrapA(target + dir * 30 * D2R);   // there but blocked: keep turning
-    if (settleT > 0) {
-      settleT -= dt; legYaw = yawH; legT = 0;
-      thr = 0; st = dir;
-      return;
-    }
-    if (legT > 0.3f) {
-      vEst = 0.5f * vEst + 0.5f * vLock;
-      if (yawRateAbs > 0.3f && legThrF > 0.1f) vFull = clampf(vFull + 0.05f * (vLock / legThrF - vFull), 1, 16);
-      legThrF = clampf(legThrF + 0.6f * dt * (wantRate - yawRateAbs), 0.08f, 0.7f);
-      if (yawRateAbs > wantRate * 1.6f) legThrF = fmaxf(0.08f, legThrF * 0.9f);
-    }
-    bool frontBlocked = wallC < 0.2f || (dir > 0 ? l : r) < 0.1f;
-    stuckTime = (legT > 0.5f && yawRateAbs < 0.06f) ? stuckTime + dt : 0;
-    if (frontBlocked || legTurned > LEG_TURN_DEG * D2R * 1.3f || apTimer <= 0 || stuckTime > 0.4f) {
-      mode = REVERSE; legYaw = yawH; legT = 0; stuckTime = 0; apTimer = REVERSE_S;
-      thr = -0.4f; st = -dir;
-      return;
-    }
-    thr = legThrF; st = dir;
-    return;
-  }
-  bool blocked = (!surface && wallC < BLOCK_CENTRE) || l < BLOCK_SIDE || r < BLOCK_SIDE;
-  stuckTime = (thrOut > 0.1f && (vEst < 0.08f || staticT > 0) && !flags.onRamp) ? stuckTime + dt : 0;
-  // Never start a K-turn on a ramp, over a crest or going down: full lock there rolls the car off the edge
-  bool tilted = flags.onRamp || flags.downhill || flags.crest || fabsf(lastPitch) > 5 * D2R;
-  if ((blocked || stuckTime > STUCK_S) && !tilted) {
-    planEscape(l, r);
-    float legGuess = clampf(LEG_SPEED_MS / vFull, 0.1f, 0.5f);
-    legThrF = fminf(legThrF, legGuess * 1.5f);
-    legThrR = fminf(legThrR, legGuess * 1.5f);
-    legYaw = yawH; legT = 0; planYaw = yawH;
-    planned = fabsf(wrapA(target - yawH)); bestErr = planned; noGain = 0;
-    mode = REVERSE; apTimer = REVERSE_S; stuckTime = 0; legs = 0;
-    thr = -0.6f; st = -dir;
-    return;
-  }
-  float s;
-  if (flags.onRamp || flags.downhill) {
-    s = clampf(3 * roll, -0.4f, 0.4f);                       // steer away from the side that drops
-  } else if (surface) {
-    s = clampf(0.6f * ((r - l) / TOF_RANGE_M), -0.3f, 0.3f);  // meet the ramp square
-  } else if (view) {
-    float gapClear;
-    float az = bestGap(gapClear);                             // aim for the clearest car-wide gap
-    float lookM = clampf(gapClear, 0.4f, 1.5f);
-    s = atan2f(2 * WHEELBASE_M * sinf(az), lookM) / STEER_MAX_RAD + 0.6f * ((l - r) / TOF_RANGE_M);
-    if (gapClear < SLOW_FROM && fabsf(az) < 0.05f) s += (l >= r ? 1 : -1) * clampf((SLOW_FROM - gapClear) / 0.8f, 0, 1);
-  } else {
-    float open = (l - r) / TOF_RANGE_M;
-    float urgency = clampf((SLOW_FROM - wallC) / 0.8f, 0, 1);
-    s = 1.6f * open + (urgency > 0 ? (l >= r ? 1 : -1) * urgency * 1.2f : 0);
-  }
-  if (!flags.onRamp && !flags.downhill && !surface) {
-    if (l < WALL_REPEL_M) s -= ((WALL_REPEL_M - l) / WALL_REPEL_M) * 0.9f;
-    if (r < WALL_REPEL_M) s += ((WALL_REPEL_M - r) / WALL_REPEL_M) * 0.9f;
-  }
-  st = clampf(s, -1, 1);
-  float sideAhead = fminf(l, r) * 0.87f;
-  float farM = view ? LOW_SEEN_M : TOF_RANGE_M;
-  float ahead = (view && !surface) ? fminf(pathC, farM) : wallC;
-  float dAhead = fminf(ahead, sideAhead < 0.6f ? sideAhead + 0.1f : farM);
-  float vStopCap = sqrtf(2 * A_BRAKE * fmaxf(0, farM * 0.95f - STOP_M));
-  float vT = fminf(CRUISE_MS * (maxThrottle / 0.6f), vStopCap);
-  vT = fminf(vT, sqrtf(2 * A_BRAKE * fmaxf(0, dAhead - STOP_M)) + 0.25f);
-  if (flags.rampAhead || flags.onRamp) vT = fminf(vT, RAMP_MS);
-  if (flags.downhill) vT = fminf(vT, DOWNHILL_MS);
-  if (flags.crest) vT = fminf(vT, 1.0f);
-  if (l < 0.5f && r < 0.5f) vT = fminf(vT, 1.2f);            // narrow: slow down between walls
-  float turnMs = sqrtf((LAT_MAX_G * G * WHEELBASE_M) / fmaxf(0.05f, tanf(fabsf(st) * STEER_MAX_RAD)));
-  vT = fmaxf(0.5f, fminf(vT, turnMs));
-  thr = vT / vFull + 0.6f * (vT - vEst);
-  if (vEst > vT + 0.25f) thr = -clampf(0.35f + 0.5f * (vEst - vT), 0, 1);   // ESC brake
-  thr = clampf(thr, -1, maxThrottle);
-}
-
-void controlStep(float dt, float& thrCmd, float& stCmd) {
-  float l = dist[0], c = dist[1], r = dist[2], h = dist[3];
-  float pitch = imuPitch, roll = imuRoll;
-  float fMag = sqrtf(fFwd * fFwd + fUp * fUp + fRight * fRight);
-  memset(&flags, 0, sizeof(flags));
-  bool useImu = imuOk;
-
-  airT = (useImu && fMag < 0.35f * G) ? airT + dt : 0;
-  flags.airborne = airT > 0.04f;
-  landT = flags.airborne ? 0.25f : fmaxf(0, landT - dt);
-  flags.onRamp = useImu && pitch > 6 * D2R;
-  flags.downhill = useImu && pitch < -6 * D2R;
-  climbT = pitch > 8 * D2R ? 0.5f : fmaxf(0, climbT - dt);
-  if (climbT > 0 && pitch < 4 * D2R && pitch < lastPitch) crestT = 0.7f;
-  crestT = fmaxf(0, crestT - dt);
-  flags.crest = crestT > 0;
-  float pitchRate = (pitch - lastPitch) / fmaxf(dt, 1e-3f);
-  lastPitch = pitch;
-
-  bool viewFresh = false;
-  if (USE_L5 && l5Ok && zonesFresh) { readView(); viewFresh = true; zonesFresh = false; }
-  bool view = USE_L5 && haveView;
-  if (view) { c = fminf(viewC, TOF_RANGE_M); h = fminf(viewH, TOF_RANGE_M); }
-
-  float range = TOF_RANGE_M * 0.95f;
-  bool rampSig = view ? viewRamp : (tofOk[3] && c < 1.5f && h > c + RAMP_DIFF_M);
-  rampT = rampSig ? fminf(0.6f, rampT + dt) : fmaxf(0, rampT - dt);
-  flags.rampAhead = rampT > 0.08f;
-  bool surface = flags.rampAhead || flags.onRamp || flags.downhill;
-  float wallC = (fabsf(h - c) < WALL_SAME_M || h < c) ? c : (surface ? TOF_RANGE_M : c);
-  if (view && !surface) wallC = fminf(wallC, pathC);
-  tNow += dt;
-  yawH = wrapA(yawH + yawRate * dt);
-  odo += fabsf(vEst) * dt;
-  if (view && viewFresh && !surface) for (int j = 0; j < 8; j++) remember(yawH + colAz[j], fminf(colClear[j], TOF_RANGE_M));
-  if (tofFresh && !surface) { remember(yawH + 0.52f, l); if (!view) remember(yawH, c); remember(yawH - 0.52f, r); }
-  if (vEst > 0.15f && mode != TURN && (trailLen == 0 || odo - trailOdo[trailLen - 1] > 0.1f)) {
-    if (trailLen == TRAIL_N) { for (int i = 1; i < TRAIL_N; i++) { trailYaw[i - 1] = trailYaw[i]; trailOdo[i - 1] = trailOdo[i]; } trailLen--; }
-    trailYaw[trailLen] = yawH; trailOdo[trailLen] = odo; trailLen++;
-  }
-  if (tofFresh) {
-    if (c < range && prevC >= 0 && prevC < range) vc = 0.6f * vc + 0.4f * clampf((prevC - c) / fmaxf(tofAge, 1e-3f), -6, 12);
-    else vc *= 0.5f;
-    prevC = c;
-    tofAge = 0;
-    if (prevTof[0] >= 0) {
-      float m = 0;
-      for (int i = 0; i < 3; i++) if (dist[i] < range && prevTof[i] < range) m += fabsf(dist[i] - prevTof[i]);
-      tofMotion = 0.7f * tofMotion + 0.3f * m;
-    }
-    for (int i = 0; i < 3; i++) prevTof[i] = dist[i];
-    tofFresh = false;
-  }
-  // With the grid, "nothing moving" also needs something ahead (up to 4 m) not getting closer:
-  // driving down a corridor, the side walls alone never change distance
-  float cFar = view ? viewC : c;
-  float farRange = view ? L5_RANGE_M * 0.97f : range;
-  if (view && viewFresh) {
-    if (prevViewC >= 0 && cFar < farRange && prevViewC < farRange) tofMotion = 0.7f * tofMotion + 0.3f * fabsf(cFar - prevViewC);
-    prevViewC = cFar;
-  }
-  int inView = (l < range) + (cFar < farRange) + (r < range);
-  bool sceneStatic = inView >= 2 && (!view || cFar < farRange) && tofMotion < (view ? 0.02f : 0.012f) && fabsf(yawRate) < 0.1f;
-  staticT = sceneStatic ? staticT + dt : 0;
-  if (staticT > 0.3f) vEst *= 0.8f;
-  tofAge += dt;
-
-  // Speed estimate: IMU, ToF closing speed, motor model
-  if (useImu && !flags.airborne) vEst += (fFwd - G * sinf(pitch)) * dt;
-  bool closingValid = c < range && fabsf(steerOut) < 0.5f && !surface;
-  if (closingValid) vEst += (vc > vEst ? 0.3f : 0.1f) * (vc - vEst);
-  still = (closingValid && fabsf(vc) < 0.05f && fabsf(yawRate) < 0.15f) ? still + dt : 0;
-  if (still > 0.3f) vEst *= 0.8f;
-  if (thrOut > 0.05f && !flags.airborne) vEst += 0.02f * (thrOut * vFull - vEst);
-  if (fabsf(thrOut) < 0.03f && fabsf(yawRate) < 0.1f && fabsf(fMag - G) < 0.6f) vEst *= 0.95f;
-  vEst = clampf(vEst, -4, 20);
-  if (closingValid && fabsf(steerOut) < 0.15f && thrOut > 0.3f && vc > 0.5f && c > 0.5f && fabsf(fFwd) < 1.5f)
-    vFull = clampf(vFull + 0.05f * (vc / thrOut - vFull), 1, 16);
-
-  float thr, st;
-  bool reverse;
-  if (autopilot) {
-    autopilotStep(l, c, r, wallC, surface, roll, dt, thr, st, view);
-    reverse = mode == REVERSE;
-  } else {
-    mode = MANUAL;
-    thr = cmdThrottle * maxThrottle;
-    st = cmdSteer;
-    reverse = thr < 0;
-    if (cmdBrake) { thr = -0.8f; reverse = false; }
-    if (assist && (flags.onRamp || flags.rampAhead) && vEst > RAMP_MS * 1.6f) thr = fminf(thr, 0.25f);
-    if (assist && flags.downhill) thr = fminf(thr, 0.3f);
-    if (assist && !cmdBrake && thr > -0.05f && wallC < range && vEst > 0.6f) {   // emergency braking
-      float need = (vEst * vEst) / (2 * fmaxf(0.05f, wallC - STOP_M * 0.6f));
-      if (need > A_BRAKE * 1.3f) { flags.autoBrake = true; thr = -1; reverse = false; }
-    }
-  }
-
-  if (assist || autopilot) {
-    float v = fmaxf(0.3f, fabsf(vEst));
-    float sMax = clampf(atanf((LAT_MAX_G * G * WHEELBASE_M) / (v * v)) / STEER_MAX_RAD, 0.25f, 1);
-    if (fabsf(st) > sMax) { st = clampf(st, -sMax, sMax); flags.steerLimited = true; }
-    if (useImu && (fabsf(roll) > ROLL_GUARD_DEG * D2R || fabsf(fRight) > 0.85f * G)) {
-      flags.rollGuard = true; st *= 0.3f; thr = fminf(thr, 0.15f);
-    }
-    if (useImu && (pitch > WHEELIE_DEG * D2R || (pitch > 8 * D2R && pitchRate > 1.0f && !flags.rampAhead))) {
-      flags.wheelie = true; thr = fminf(thr, 0);
-    }
-    if (flags.crest) thr = fminf(thr, 0.15f);
-    if (useImu && fabsf(roll) > 10 * D2R && thr < 0 && !reverse) thr = 0.1f;
-    if (flags.airborne) {                    // throttle lifts the nose, brake drops it
-      thr = pitch < -6 * D2R ? 0.5f : pitch > 6 * D2R ? -0.6f : 0;
-      st = 0;
-    } else if (landT > 0) {
-      st *= 0.3f;
-    }
-    if (thr > thrOut && thr > 0 && !flags.airborne) thr = fminf(thr, fmaxf(0, thrOut) + THROTTLE_RISE * dt);
-  }
-  brakeT = (thr < -0.02f && !reverse) ? brakeT + dt : 0;
-  if (brakeT > 1.0f) { thr = 0; vEst *= 0.5f; }
-  flags.braking = thr < -0.02f && !reverse;
-  thrOut = thr;
-  steerOut = st;
-  wantReverse = reverse;
-  thrCmd = clampf(thr, -1, 1);
-  stCmd = clampf(st, -1, 1);
-}
-
 const char* modeName() {
   if (lowBattery) return "low";
-  switch (mode) { case CRUISE: return "cruise"; case REVERSE: return "reverse"; case TURN: return "turn"; default: return "manual"; }
+  if (mode == CRUISE) return "cruise";
+  if (mode == REVERSE) return "reverse";
+  if (mode == TURN) return "turn";
+  return "manual";
 }
 int flagBits() {
-  return flags.rampAhead | flags.onRamp << 1 | flags.downhill << 2 | flags.airborne << 3 | flags.crest << 4 |
-         flags.wheelie << 5 | flags.rollGuard << 6 | flags.braking << 7 | flags.steerLimited << 8 | flags.autoBrake << 9;
+  return rampAhead | onRamp << 1 | downhill << 2 | airborne << 3 | crest << 4 |
+         wheelie << 5 | rollGuard << 6 | braking << 7 | steerLimited << 8 | autoBrake << 9;
 }
 
 // ---------- Wi-Fi drive page ----------
@@ -869,18 +911,19 @@ void loop() {
   bool linkOk = now - lastCmdMs < FAILSAFE_MS;
   bool apOk = autopilot && now - lastCmdMs < 1000;         // the open drive page or app is the dead-man switch
   if (lowBattery) {
-    controlStep(dt, thr, st);
+    controlStep(dt);
     thr = 0;
     wantReverse = false;
     digitalWrite(PIN_LED, (now / 100) % 2);                 // fast blink: recharge
   } else if (apOk || linkOk) {
     if (!apOk) autopilot = autopilot && apOk;
-    controlStep(dt, thr, st);
+    controlStep(dt);
+    thr = outThrottle; st = outSteer;
     digitalWrite(PIN_LED, apOk ? HIGH : (now / 500) % 2);
   } else {
     autopilot = false;                                       // failsafe: no commands, stop
     cmdThrottle = 0; cmdSteer = 0; cmdBrake = false;
-    controlStep(dt, thr, st);
+    controlStep(dt);
     thr = 0; st = 0;
     wantReverse = false;
     digitalWrite(PIN_LED, LOW);

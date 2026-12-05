@@ -1,6 +1,8 @@
 // Full ESP32 / Arduino C++ Firmware Transpiler & Presets for 3D Studio
 // Covers Drive Control, Gait Trajectory, Closed-Loop IMU Stabilization, and Self-Righting
 
+import { transpileCppToJs, CPP_HELPERS } from './cpp-sim.js';
+
 const COMMON_ROBOT_FIRMWARE_TAIL = `
 // Autonomous Steering & Unstick State + Obstacle Memory
 static float steerHoldTimer = 0.0f;
@@ -398,53 +400,6 @@ ${COMMON_ROBOT_FIRMWARE_TAIL}`
 
 export const DEFAULT_MCU_SKETCH = MCU_PRESETS.balanced.code;
 
-function transpileCppToJs(source) {
-  let code = String(source || '');
-  const strings = [];
-  code = code.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (m) => {
-    const idx = strings.length;
-    strings.push(m);
-    return `__STR_LIT_${idx}__`;
-  });
-
-  code = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-  code = code.replace(/^\s*#\s*define\s+([A-Za-z_]\w*)\s+(.+)$/gm, 'const $1 = ($2);');
-  code = code.replace(/^\s*#.*$/gm, '');
-  code = code.replace(/\b(\d+(?:\.\d+)?|\.\d+)(?:[fF]|[uU]?[lL]{0,2})\b/g, '$1');
-
-  const cTypes = '(?:void|float|double|int|long|short|bool|boolean|byte|char|unsigned\\s+int|unsigned\\s+long|uint8_t|uint16_t|uint32_t|int8_t|int16_t|int32_t)';
-  const fnRe = new RegExp(`\\b(?:static\\s+|inline\\s+)?${cTypes}\\s+([A-Za-z_]\\w*)\\s*\\(([^)]*)\\)\\s*\\{`, 'g');
-  code = code.replace(fnRe, (_, fnName, params) => {
-    const cleanParams = params
-      .split(',')
-      .map(p => p.trim())
-      .filter(Boolean)
-      .map(p => {
-        const cleaned = p.replace(new RegExp(`^(?:const\\s+)?${cTypes}\\s*[&*]*\\s*`), '').replace(/\[\d*\]$/, '').trim();
-        return cleaned || p;
-      })
-      .join(', ');
-    return `function ${fnName}(${cleanParams}) {`;
-  });
-
-  // C++ initialized array declarations: float arr[4] = {0, 1, 2, 3}; -> let arr = [0, 1, 2, 3];
-  const arrInitRe = new RegExp(`\\b(?:static\\s+)?(?:const\\s+)?${cTypes}\\s+([A-Za-z_]\\w*)\\s*\\[[^\\]]*\\]\\s*=\\s*\\{([^}]*)\\}`, 'g');
-  code = code.replace(arrInitRe, 'let $1 = [$2]');
-
-  // C++ uninitialized fixed array declarations: float arr[4]; -> let arr = new Array(4).fill(0);
-  const arrEmptyRe = new RegExp(`\\b(?:static\\s+)?${cTypes}\\s+([A-Za-z_]\\w*)\\s*\\[(\\d+)\\]`, 'g');
-  code = code.replace(arrEmptyRe, 'let $1 = new Array($2).fill(0)');
-
-  const constRe = new RegExp(`\\b(?:static\\s+)?(?:const|constexpr)\\s+${cTypes}\\s+`, 'g');
-  code = code.replace(constRe, 'let ');
-
-  const varRe = new RegExp(`\\b(?:static\\s+|volatile\\s+)?${cTypes}\\s+`, 'g');
-  code = code.replace(varRe, 'let ');
-
-  code = code.replace(/__STR_LIT_(\d+)__/g, (_, i) => strings[Number(i)] || '""');
-  return code;
-}
-
 export function compileMcuStabilizer(cppSource) {
   const raw = String(cppSource || '');
 
@@ -457,6 +412,7 @@ export function compileMcuStabilizer(cppSource) {
 
   const factorySource = `
     "use strict";
+    ${CPP_HELPERS}
     const constrain = (x, a, b) => Math.max(a, Math.min(b, x));
     const fabs = Math.abs;
     const abs = Math.abs;
